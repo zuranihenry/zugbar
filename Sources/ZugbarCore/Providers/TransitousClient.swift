@@ -162,16 +162,23 @@ public struct TransitousClient: Sendable {
     /// Overlapping feeds (e.g. DELFI and a regional one) list the same train twice; keep one, preferring live data.
     /// Both copies' trip IDs start with when the trip starts ("20260616_18:35_…"), which tells them apart from a
     /// train of the same line leaving the same minute the other way.
+    /// On an hourly line the two directions can start and call at the very same minutes, though: two trains whose
+    /// names carry different numbers, "RE80 (4711)" and "RE80 (4712)", are never copies of each other.
     static func deduplicated(_ departures: [Departure]) -> [Departure] {
         var kept: [Departure] = []
-        var indexByKey: [String: Int] = [:]
+        var indicesByKey: [String: [Int]] = [:]
+        let number = { (departure: Departure) in TrainStatus(provider: "", trainName: departure.displayName).trainNumber?.number }
         for departure in departures {
             let start = departure.tripID.split(separator: "_").prefix(2).joined(separator: "_")
             let key = "\(Transitous.normalize(departure.line))|\(departure.scheduled?.timeIntervalSince1970 ?? 0)|\(start)"
-            if let index = indexByKey[key] {
-                if departure.realTime && !kept[index].realTime { kept[index] = departure }
+            let copy = indicesByKey[key]?.first { index in
+                guard let a = number(kept[index]), let b = number(departure) else { return true }
+                return a == b
+            }
+            if let copy {
+                if departure.realTime && !kept[copy].realTime { kept[copy] = departure }
             } else {
-                indexByKey[key] = kept.count
+                indicesByKey[key, default: []].append(kept.count)
                 kept.append(departure)
             }
         }
