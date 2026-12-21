@@ -15,16 +15,35 @@ public struct ICEPortal: TrainProvider {
 
     public func fetch() async throws -> TrainStatus {
         async let status = loader(Self.statusURL)
-        async let trip = loader(Self.tripURL)
+        async let trip = tripData()
         return try Self.parse(status: await status, trip: await trip)
     }
 
-    public static func parse(status statusData: Data, trip tripData: Data, now: Date = Date()) throws -> TrainStatus {
+    /// `nil` when the portal answers without a trip, e.g. with a 404 for a whole ride. No answer at all still throws:
+    /// that's the Wi-Fi.
+    private func tripData() async throws -> Data? {
+        do {
+            return try await loader(Self.tripURL)
+        } catch ProviderError.badStatus {
+            return nil
+        }
+    }
+
+    /// Without a usable trip the status alone still tells which train it is, how fast and where: then there are no stops.
+    public static func parse(status statusData: Data, trip tripData: Data?, now: Date = Date()) throws -> TrainStatus {
         let decoder = JSONDecoder()
         let status = try decoder.decode(StatusDTO.self, from: statusData)
-        let trip = try decoder.decode(TripDTO.self, from: tripData).trip
+        let trip: TripDTO.Trip?
+        do {
+            guard let tripData else { throw ProviderError.missingResource("trip") }
+            let answer = try decoder.decode(TripDTO.self, from: tripData).trip
+            trip = answer.stops.isEmpty && status.trainName != nil ? nil : answer
+        } catch {
+            guard status.trainName != nil else { throw error }
+            trip = nil
+        }
 
-        let stops = trip.stops.map { stop in
+        let stops = (trip?.stops ?? []).map { stop in
             Stop(
                 id: stop.station.evaNr ?? stop.station.name,
                 name: stop.station.name,
@@ -44,7 +63,7 @@ public struct ICEPortal: TrainProvider {
 
         // actualPosition only moves on at each stop, so between stops count on from the stop last left.
         var progress: Double?
-        if let total = trip.totalDistance, total > 0 {
+        if let trip, let total = trip.totalDistance, total > 0 {
             var along = trip.actualPosition
             let evaNr = { (id: String) in id.split(separator: "_").first.map(String.init) ?? id }
             if let moved = trip.distanceFromLastStop, let last = trip.stopInfo?.actualLast.map(evaNr),
@@ -62,11 +81,11 @@ public struct ICEPortal: TrainProvider {
 
         return TrainStatus(
             provider: "Deutsche Bahn",
-            trainName: [trip.trainType, trip.vzn].compactMap { $0 }.joined(separator: " ").nilIfEmpty,
-            destination: trip.stopInfo?.finalStationName ?? stops.last?.name,
+            trainName: trip.map { [$0.trainType, $0.vzn].compactMap { $0 }.joined(separator: " ").nilIfEmpty } ?? status.trainName,
+            destination: trip?.stopInfo?.finalStationName ?? stops.last?.name,
             speed: hasSpeed ? status.speed.flatMap { $0 >= 0 ? Int($0.rounded()) : nil } : nil,
             stops: stops,
-            nextStopID: trip.stopInfo?.actualNext,
+            nextStopID: trip?.stopInfo?.actualNext,
             progress: progress,
             vehicle: ICEVehicle.describe(tzn: status.tzn),
             family: ICEVehicle.family(series: status.series, tzn: status.tzn),
@@ -109,6 +128,15 @@ public struct ICEPortal: TrainProvider {
         let series: String?
         let internet: String?
         let connectivity: Connectivity?
+        let trainType: LenientString?
+        /// The train number; a number here, but text in the trip.
+        let vzn: LenientString?
+
+        /// e.g. "ICE 503"; `nil` unless both parts are there.
+        var trainName: String? {
+            guard let type = trainType?.value, let number = vzn?.value, number.contains(where: { $0 != "0" }) else { return nil }
+            return "\(type) \(number)"
+        }
 
         struct Connectivity: Decodable {
             let currentState: String?

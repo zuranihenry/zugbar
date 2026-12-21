@@ -104,7 +104,8 @@ final class SpeedEstimator {
 
     /// On board, remember how fast the train really is here, to improve estimates for trains followed online.
     func learn(from status: TrainStatus) {
-        guard learningEnabled, !status.isOnline, let position = status.position, let speed = status.speed else { return }
+        // Without stops there's no telling where the train brakes for one.
+        guard learningEnabled, !status.isOnline, !status.stops.isEmpty, let position = status.position, let speed = status.speed else { return }
         let kind = TrainKind.of(status.trainName)
         // Near a stop this train is braking or speeding up, which says nothing about trains running through.
         let metersPerSecond = Double(speed) / 3.6

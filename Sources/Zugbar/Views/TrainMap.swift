@@ -4,8 +4,10 @@ import ZugbarCore
 
 /// Route and current position. On board this is GPS; for trains followed online it's estimated from the timetable.
 struct TrainMap: View {
-    @Bindable var monitor: TrainMonitor
+    let monitor: TrainMonitor
     let status: TrainStatus
+    /// What sheets and toolbars cover along the edges: the train, the route and the controls keep to the rest.
+    var covered = EdgeInsets()
     @Environment(\.strings) private var strings
     @AppStorage("mapHeadingUp") private var headingUp = false
     @AppStorage("mapTrackSpeeds") private var showsTrackSpeeds = false
@@ -57,9 +59,10 @@ struct TrainMap: View {
     }
 
     /// Spelled out: older compilers make the memberwise one private because of `visibility`.
-    init(monitor: TrainMonitor, status: TrainStatus) {
+    init(monitor: TrainMonitor, status: TrainStatus, covered: EdgeInsets = EdgeInsets()) {
         self.monitor = monitor
         self.status = status
+        self.covered = covered
     }
 
     var body: some View {
@@ -70,8 +73,10 @@ struct TrainMap: View {
         // Neither the train's position nor the camera is read here: both change up to 30 times a second while
         // following, and the map takes them straight from the monitor instead of through a new view each time.
         RouteMap(monitor: monitor, stops: status.stops, highlighted: highlighted, routeLine: routeLine,
-                 stretches: showsTrackSpeeds ? stretches : [], trainName: status.trainName, follow: follow)
+                 stretches: showsTrackSpeeds ? stretches : [], trainName: status.trainName, covered: covered, follow: follow)
         .overlay(alignment: .topTrailing) {
+            // Not under a title bar or the popover's arrow, which the map itself does reach under.
+            GeometryReader { geometry in
             MapControlGroup {
                 // Like Apple Maps: free → follow the train → follow, turned with it → free.
                 MapControl(icon: trackingIcon, help: trackingHelp) { cycleTracking() }
@@ -85,11 +90,18 @@ struct TrainMap: View {
                 MapControl(icon: showsTrackSpeeds ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent",
                            help: strings.trackSpeeds(shown: showsTrackSpeeds)) { showsTrackSpeeds.toggle() }
                     .disabled(status.route == nil)
+                Divider().frame(width: 18)
+                MapControl(icon: "plus", help: strings.zoomIn) { zoom(by: 0.5, train: monitor.trainPosition) }
+                MapControl(icon: "minus", help: strings.zoomOut) { zoom(by: 2, train: monitor.trainPosition) }
             }
-            .padding(8)
-        }
-        .overlay(alignment: .topLeading) {
-            if showsTrackSpeeds, !stretches.isEmpty { SpeedLegend().padding(8) }
+            .overlay(alignment: .topTrailing) {
+                if showsTrackSpeeds, !stretches.isEmpty { SpeedLegend().fixedSize().offset(x: -42) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .padding(10)
+            .padding(.top, max(covered.top, geometry.safeAreaInsets.top))
+            .padding(.trailing, covered.trailing)
+            }
         }
         // Keyed by the route's size, not its points: cheap to compare.
         .task(id: showsTrackSpeeds ? status.route.map { "\($0.points.count)|\($0.length)" } : nil) {
@@ -101,14 +113,6 @@ struct TrainMap: View {
                 TrackSpeeds.stretches(along: points) { TrackBundle.shared?.limit(at: $0) }
             }.value
         }
-        .overlay(alignment: .bottomTrailing) {
-            MapControlGroup {
-                MapControl(icon: "plus", help: strings.zoomIn) { zoom(by: 0.5, train: monitor.trainPosition) }
-                Divider().frame(width: 18)
-                MapControl(icon: "minus", help: strings.zoomOut) { zoom(by: 2, train: monitor.trainPosition) }
-            }
-            .padding(8)
-        }
         .onAppear {
             if !monitor.map.followsTrain { fitRoute(routeAndTrain) }
         }
@@ -116,7 +120,6 @@ struct TrainMap: View {
         .background(WindowVisibility { visibility.wrappedValue.onScreen = $0; countShown() })
         .onAppear { visibility.wrappedValue.appeared = true; countShown() }
         .onDisappear { visibility.wrappedValue.appeared = false; countShown() }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     /// The route's shape, else its stops.
@@ -256,13 +259,14 @@ private struct RouteMap: NSViewRepresentable {
     let routeLine: MKPolyline?
     let stretches: [TrainMap.Lines.Stretch]
     let trainName: String?
+    let covered: EdgeInsets
     let follow: (Coordinate) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(monitor: monitor) }
 
     func makeNSView(context: Context) -> MKMapView {
-        let view = SizedMapView()
-        let configuration = MKStandardMapConfiguration()
+        let view = FittingMapView()
+        let configuration = MKStandardMapConfiguration(emphasisStyle: .muted)
         configuration.pointOfInterestFilter = .excludingAll
         view.preferredConfiguration = configuration
         view.showsCompass = false
@@ -270,7 +274,7 @@ private struct RouteMap: NSViewRepresentable {
         view.showsPitchControl = false
         view.delegate = context.coordinator
         context.coordinator.view = view
-        view.sized = { [weak coordinator = context.coordinator] in coordinator?.applyCamera() }
+        view.resized = { [weak coordinator = context.coordinator] in coordinator?.applyAgain() }
         context.coordinator.show(self)
         context.coordinator.watchTrain()
         context.coordinator.watchCamera()
@@ -285,19 +289,6 @@ private struct RouteMap: NSViewRepresentable {
         coordinator.view = nil
     }
 
-    /// Tells when the map first has a size: a camera set before that fits nothing.
-    private final class SizedMapView: MKMapView {
-        var sized: () -> Void = {}
-        private var hadSize = false
-
-        override func setFrameSize(_ newSize: NSSize) {
-            super.setFrameSize(newSize)
-            guard !hadSize, newSize.width > 0, newSize.height > 0 else { return }
-            hadSize = true
-            sized()
-        }
-    }
-
     @MainActor
     final class Coordinator: NSObject, MKMapViewDelegate {
         let monitor: TrainMonitor
@@ -310,6 +301,8 @@ private struct RouteMap: NSViewRepresentable {
         private let train = TrainAnnotation()
         private var trainShown = false
         private var appliedCamera: Int?
+        private var appliedAt = Date()
+        private var covered = EdgeInsets()
 
         init(monitor: TrainMonitor) {
             self.monitor = monitor
@@ -320,6 +313,11 @@ private struct RouteMap: NSViewRepresentable {
             guard let view else { return }
             follow = map.follow
             train.title = map.trainName
+            if covered != map.covered {
+                covered = map.covered
+                view.keepsClear(of: covered)
+                DispatchQueue.main.async { [weak self] in self?.applyAgain() }
+            }
 
             let wanted = map.stretches.isEmpty ? [map.routeLine].compactMap { $0 } : map.stretches.map(\.line)
             if !wanted.elementsEqual(lines, by: ===) {
@@ -365,23 +363,34 @@ private struct RouteMap: NSViewRepresentable {
             }
         }
 
+        /// There's another amount of room: the same place again, in the middle of what's left, unless the user has
+        /// moved the map since.
+        func applyAgain() {
+            if appliedCamera != nil, monitor.map.touchedAt >= appliedAt { return }
+            appliedCamera = nil
+            applyCamera()
+        }
+
         /// Sends the map where the app last asked for, once. A map that just appeared jumps there.
         func applyCamera() {
             let move = monitor.map.camera
             guard let view, move.serial != appliedCamera, view.frame.width > 0, view.frame.height > 0 else { return }
             let first = appliedCamera == nil
             appliedCamera = move.serial
+            appliedAt = Date()
             let apply: () -> Void
             switch move.target {
             case .automatic:
                 return
             case let .camera(center, distance, heading):
                 // A new one each time: the map keeps the one it's given.
-                let camera = MKMapCamera(lookingAtCenter: CLLocationCoordinate2D(center), fromDistance: distance,
-                                         pitch: 0, heading: heading)
+                let camera = MKMapCamera(lookingAtCenter: CLLocationCoordinate2D(shifted(center, distance: distance, heading: heading, in: view)),
+                                         fromDistance: distance, pitch: 0, heading: heading)
                 apply = { view.camera = camera }
             case let .rect(rect):
-                apply = { view.visibleMapRect = rect }
+                let padding = view.padding(for: covered)
+                let animated = move.duration > 0 && !first
+                apply = { view.setVisibleMapRect(rect, edgePadding: padding, animated: animated) }
             }
             guard move.duration > 0, !first else { return apply() }
             NSAnimationContext.runAnimationGroup { context in
@@ -392,12 +401,37 @@ private struct RouteMap: NSViewRepresentable {
             }
         }
 
+        /// The middle of what isn't covered, in the map view's coordinates.
+        private func middle(of view: MKMapView) -> CGPoint {
+            let x = (covered.leading + view.bounds.width - covered.trailing) / 2
+            let y = (covered.top + view.bounds.height - covered.bottom) / 2
+            return CGPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y)
+        }
+
+        /// Where the camera has to look for `center` to end up in the middle of what isn't covered.
+        private func shifted(_ center: Coordinate, distance: Double, heading: Double, in view: MKMapView) -> Coordinate {
+            // The map puts the camera's center in the middle of its safe area.
+            let padding = view.padding(for: covered)
+            let right = (padding.right - padding.left) / 2, down = (padding.bottom - padding.top) / 2
+            guard right != 0 || down != 0 else { return center }
+            // The scale at this distance, from the scale at the current one; before that's known, from the camera's
+            // field of view of 30°.
+            let scale = monitor.map.metersPerPoint.flatMap { meters in monitor.map.cameraDistance.map { meters / $0 * distance } }
+                ?? 2 * distance * tan(.pi / 12) / max(view.bounds.height, 1)
+            let angle = heading * .pi / 180
+            let east = (right * cos(angle) - down * sin(angle)) * scale, north = (-right * sin(angle) - down * cos(angle)) * scale
+            return Coordinate(latitude: center.latitude + north / 111_320,
+                              longitude: center.longitude + east / (111_320 * max(cos(center.latitude * .pi / 180), 0.01)))
+        }
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
             let color = colors[ObjectIdentifier(line)]
-            renderer.strokeColor = color ?? .secondaryLabelColor
-            renderer.lineWidth = color == nil ? 3 : 4
+            renderer.strokeColor = color ?? .controlAccentColor
+            renderer.lineWidth = 5
+            renderer.lineCap = .round
+            renderer.lineJoin = .round
             return renderer
         }
 
@@ -405,27 +439,36 @@ private struct RouteMap: NSViewRepresentable {
             if let dot = annotation as? StopDot { return StopDotView(annotation: dot, reuseIdentifier: nil) }
             guard annotation is TrainAnnotation else { return nil }
             let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
-            // Like the panel's `.title2`.
-            let symbol = NSImage.SymbolConfiguration(pointSize: 17, weight: .regular)
-                .applying(.init(paletteColors: [.white, .controlAccentColor]))
-            view.image = NSImage(systemSymbolName: "tram.circle.fill", accessibilityDescription: annotation.title ?? nil)?
-                .withSymbolConfiguration(symbol)
-            // Standing on the track: its bottom at the train.
-            view.centerOffset = CGPoint(x: 0, y: -(view.image?.size.height ?? 0) / 2)
+            view.image = Self.marker
             view.wantsLayer = true
             view.shadow = NSShadow()
-            view.layer?.shadowRadius = 2
-            view.layer?.shadowOpacity = 0.33
+            view.layer?.shadowRadius = 5
+            view.layer?.shadowOpacity = 0.4
             view.layer?.shadowOffset = .zero
             view.zPriority = .max
             view.isEnabled = false
             return view
         }
 
+        /// The train on its line: a tram on the accent color, ringed in white.
+        private static let marker = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 3, dy: 3)).fill()
+            let symbol = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [.white]))
+            if let image = NSImage(systemSymbolName: "tram.fill", accessibilityDescription: nil)?.withSymbolConfiguration(symbol) {
+                image.draw(in: NSRect(x: rect.midX - image.size.width / 2, y: rect.midY - image.size.height / 2,
+                                      width: image.size.width, height: image.size.height))
+            }
+            return true
+        }
+
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             let map = monitor.map
             let camera = mapView.camera
-            let center = Coordinate(latitude: camera.centerCoordinate.latitude, longitude: camera.centerCoordinate.longitude)
+            let shown = mapView.convert(self.middle(of: mapView), toCoordinateFrom: mapView)
+            let center = Coordinate(latitude: shown.latitude, longitude: shown.longitude)
             let distance = camera.centerCoordinateDistance
             map.center = center
             map.cameraDistance = distance
@@ -463,8 +506,8 @@ private struct RouteMap: NSViewRepresentable {
             }
             guard map.followsTrain, !map.movingProgrammatically, !map.gestureZoomed,
                   let position = monitor.trainPosition else { return }
-            let offset = Coordinate(latitude: camera.centerCoordinate.latitude, longitude: camera.centerCoordinate.longitude)
-                .distance(to: position) * 1000
+            let shown = mapView.convert(middle(of: mapView), toCoordinateFrom: mapView)
+            let offset = Coordinate(latitude: shown.latitude, longitude: shown.longitude).distance(to: position) * 1000
             if offset > camera.centerCoordinateDistance * 0.5 { map.followsTrain = false }
         }
     }
@@ -553,7 +596,7 @@ private struct SpeedLegend: View {
         .monospacedDigit()
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        .background(.regularMaterial, in: Capsule())
+        .glass(in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(strings.trackSpeedsLegend)
     }
@@ -564,8 +607,8 @@ private struct MapControlGroup<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) { content }
-            .padding(.vertical, 4)
-            .mapControlGroupStyle()
+            .padding(.vertical, 5)
+            .glass(in: Capsule())
     }
 }
 
@@ -578,7 +621,7 @@ private struct MapControl: View {
         Button(action: action) {
             Image(systemName: icon)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 30, height: 28)
+                .frame(width: 34, height: 29)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

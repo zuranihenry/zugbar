@@ -50,9 +50,20 @@ final class StationSearch {
         }
     }
 
-    /// Refreshes the "live right now" list at most every five minutes.
-    func loadLiveTrains() {
-        if let loaded = liveTrainsLoaded, Date().timeIntervalSince(loaded) < 300 { return }
+    /// Made up for screenshots.
+    func show(_ station: String?, live: [LiveTrain] = []) {
+        if let station {
+            query = station
+            searchTask?.cancel()
+            selectedStation = TransitousClient.Station(id: "x", name: station)
+        }
+        liveTrains = live
+        liveTrainsLoaded = Date()
+    }
+
+    /// Refreshes the "live right now" list at most every five minutes, or more often for the map of all trains.
+    func loadLiveTrains(olderThan age: TimeInterval = 300) {
+        if let loaded = liveTrainsLoaded, Date().timeIntervalSince(loaded) < age { return }
         // A map of every moving train, megabytes: not on Wi-Fi with a data limit.
         guard !liveTrainsLoading, !DataSaver.shared.isOn else { return }
         liveTrainsLoading = true
@@ -113,7 +124,8 @@ final class StationSearch {
         }
         searchTask?.cancel()
         let text = query.trimmingCharacters(in: .whitespaces)
-        guard text.count >= 2 else {
+        // A train's number isn't a station.
+        guard text.count >= 2, TrainQuery.train(in: text) == nil else {
             stations = []
             message = nil
             return

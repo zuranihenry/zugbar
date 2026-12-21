@@ -1,0 +1,14 @@
+{
+  "answer" : "BBRFBZeJfraMbIf7CRLbWtlmZJnNR7lixX83bW6aKMhShtjlfOs59cg3fTF+TmKl8q66Z1hbqDjqm4hdyoh2WofegEDBbDJOX+jKcrvGJZ+fMSJhblfg3+0Pf7iTCF+nww==",
+  "greeting" : "WkdCMQSxzlyq8sxLGreWSS5JuG8mbLReJTlKmzL4k8os7CR+qlAgkLQ11zddqF+3UxJI6WmZ/kdqT1U2CMckLgqd58n40Eh3zw6r0XwPBKjLzq0J0C0yJoLamAatOkSLomtLjpE=",
+  "hint" : "JwW2RDW/+2g=",
+  "hintAt" : 1772452800,
+  "macFrame" : "AAAAHJlZOJ4TKSYxX9DFoAyg6xii32y/rzl3KXkR224=",
+  "macKey" : "IEuVcG9cg7NGFGLR+zqCUFPjSW0JiXyeGxZk3tylRko=",
+  "next" : "+t1YVta38heLUS2xq3D0oZaMbQR4bOTlTBVT3VXE2MY=",
+  "phoneFrame" : "AAACONtHqX64P7IFNMLQz6sQmDFV4yL5Ncf1dxNzU4KL37UqB0rkeWA9g27HisKUY/jWYC1rfxah7of+CvsKfYoQtGgYldeuCd15ypTHV66ioakv/Vu0RZmSQXqxlFPqqXLiYqbp0egaEhM3YZGkQQqv2/+jS8QBg8qpy57XcXNo1NcbSmy3Ijof9Ocp45ahpoliF6PipSTFQLvm/GHP6byh6tEBB3J1oiOmg9LM+iZIeivHBxEhGIGLDrtM/hnw8XZeW2Qd4DvJDmGH7wzdM+SdKP6n+BNBb/xdtxC/OdTKwwcqgb5PjJLgyLgINRKIt/X5KVbz93YG+fwx2Ys1ovJJnoVlohatqUXMCEviHBMaa+mJusX0oZKcqgtTPC4DudwWBl7CYfMnhiQYPC/cCGzgJbI1EAtnmRypoYZOT5JnBcapjnz9HxThNzqXJw175K7F/9T9Bfpbbv9QRDr1XN8uvfZvtxsvlUm0ls4eTpjjPhf2uNNyMWPXuHoicAkj4mT41U2UmrcokZaMyeno1HMkP4soA/3k820TS2C49qmqi5Lgj5t73CGAAZKv5nJKCpeuwelUPJy/5sL4JdiP9COJrsCpt9MbF1Ee0s0GW2UgJ1eC4K530xXF5TibOnSa8j4Z6IOrVPkxDNffSqczfyBa2tWPi33IJy/BwCZby45ZENz2KOF9dZZ4GyXB7itMxNLjQvxcX3pti4L/45xUEmYa/QfbcGO1O3/p6Yz1UwSqBadMQCtVOZE31W0=",
+  "phoneKey" : "V3RZMEedLFy9hgeA1T1qbWnTNgzcbLiV3IlaERr3Elo=",
+  "qrText" : "ZUGBAR:1:AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPQ",
+  "secret" : "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "train" : "{\"status\":{\"at\":{\"lat\":50.4,\"lon\":8.2},\"destination\":\"Buchenweiler\",\"family\":\"iceT\",\"live\":true,\"name\":\"ICE 9701\",\"next\":\"c\",\"progress\":0.4,\"provider\":\"Deutsche Bahn\",\"speed\":248,\"stops\":[{\"at\":{\"lat\":50,\"lon\":8},\"ed\":1772453100,\"id\":\"a\",\"name\":\"Ahornstadt\",\"passed\":true,\"scheduledTrack\":\"8\",\"sd\":1772452800,\"track\":\"7\"},{\"cancelled\":true,\"id\":\"b\",\"name\":\"Dornstadt\",\"sa\":1772454600},{\"at\":{\"lat\":51,\"lon\":8.5},\"ea\":1772456700.5,\"id\":\"c\",\"name\":\"Buchenweiler\",\"reasons\":[\"Reparatur am Zug\"],\"sa\":1772456400}],\"vehicle\":\"ICE 4 · Tz 9018\"},\"t\":\"train\"}"
+}

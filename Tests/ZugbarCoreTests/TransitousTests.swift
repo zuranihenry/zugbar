@@ -100,6 +100,26 @@ struct MenuTitleTests {
         #expect(title == "🔥 248 km/h · → Augsburg Hbf 6:42")
     }
 
+    /// Counts down to the estimate, in whole minutes, once the reported time doesn't fit the train's position.
+    @Test func estimatedArrival() {
+        func estimate(_ minutes: Double, for stopID: String = "a") -> ArrivalEstimate {
+            let time = now.addingTimeInterval(minutes * 60)
+            return ArrivalEstimate(stopID: stopID, arrival: time, earliest: time.addingTimeInterval(-60), latest: time.addingTimeInterval(120),
+                                   fastest: time.addingTimeInterval(-90))
+        }
+        func title(due: TimeInterval, _ estimate: ArrivalEstimate?) -> String {
+            let stop = Stop(id: "a", name: "Augsburg Hbf", expectedArrival: now.addingTimeInterval(due), expectedDeparture: now.addingTimeInterval(due + 120))
+            let status = TrainStatus(provider: "DB", stops: [stop], nextStopID: "a")
+            return MenuTitle.make(status: status, displaySpeed: 90, isTopSpeed: false, now: now, options: .init(), arrival: estimate)
+        }
+        #expect(title(due: 402, estimate(17)) == "90 km/h · → Augsburg Hbf ≈ 17′")
+        #expect(title(due: 402, estimate(7)) == "90 km/h · → Augsburg Hbf 6:42")
+        #expect(title(due: 402, estimate(17, for: "b")) == "90 km/h · → Augsburg Hbf 6:42")
+        // Due already, but still on its way.
+        #expect(title(due: -60, estimate(9)) == "90 km/h · → Augsburg Hbf ≈ 9′")
+        #expect(title(due: -60, nil) == "90 km/h · ● Augsburg Hbf")
+    }
+
     @Test func compactMenuBar() {
         let stop = Stop(id: "a", name: "Oberwald (Main) Flughafen Fernbahnhof", expectedArrival: now.addingTimeInterval(402))
         let status = TrainStatus(provider: "DB", stops: [stop], nextStopID: "a")

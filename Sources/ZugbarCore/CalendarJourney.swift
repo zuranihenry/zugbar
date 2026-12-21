@@ -24,6 +24,8 @@ public struct CalendarJourney: Equatable, Sendable {
     }
 
     public var legs: [Leg]
+    /// Seats the entry names for its trains.
+    public var seats: [SeatReservation] = []
 
     public init(legs: [Leg]) {
         self.legs = legs
@@ -50,6 +52,8 @@ extension CalendarJourney {
         public var setsStop: Bool
         /// The journey's trains after the followed one, in order; none on its last train.
         public var rest: [Leg]
+        /// Seats reserved on any of the journey's trains.
+        public var seats: [SeatReservation] = []
 
         /// Those trains to change to, as booked: known by name until their trips are found.
         public var route: [Connection] { rest.map(\.connection) }
@@ -74,9 +78,9 @@ extension CalendarJourney {
         if let destination = plan?.destinationStopID ?? plan?.pendingDestination {
             guard destination == stop.id || StationName.same(destination, stop.name),
                   plan?.connection == nil, !rest.isEmpty else { return nil }
-            return Suggestion(stopID: stop.id, stopName: stop.name, setsStop: false, rest: rest)
+            return Suggestion(stopID: stop.id, stopName: stop.name, setsStop: false, rest: rest, seats: seats)
         }
-        return Suggestion(stopID: stop.id, stopName: stop.name, setsStop: true, rest: rest)
+        return Suggestion(stopID: stop.id, stopName: stop.name, setsStop: true, rest: rest, seats: seats)
     }
 }
 
@@ -147,6 +151,7 @@ extension CalendarJourney {
             if legs.count == drafts.count, legs[0].departure.timeIntervalSince(start) < 60,
                abs(legs[legs.count - 1].arrival.timeIntervalSince(end)) < 60 {
                 self.legs = legs
+                seats = SeatReservation.all(in: notes)
                 return
             }
         }

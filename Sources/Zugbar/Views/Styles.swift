@@ -6,7 +6,7 @@ private struct GlassStyle<S: Shape>: ViewModifier {
     let shape: S
     var tint: Color?
     var interactive = false
-    let fallback: AnyShapeStyle
+    var fallback = AnyShapeStyle(.regularMaterial)
     @AppStorage("classicDesign") private var classicDesign = false
 
     func body(content: Content) -> some View {
@@ -18,22 +18,6 @@ private struct GlassStyle<S: Shape>: ViewModifier {
         }
         #else
         content.background(fallback, in: shape)
-        #endif
-    }
-}
-
-private struct ActionButtonStyle: ViewModifier {
-    @AppStorage("classicDesign") private var classicDesign = false
-
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *), !classicDesign {
-            content.buttonStyle(.glass)
-        } else {
-            content.buttonStyle(.bordered)
-        }
-        #else
-        content.buttonStyle(.bordered)
         #endif
     }
 }
@@ -68,32 +52,182 @@ private struct VisualEffect: NSViewRepresentable {
 }
 
 extension View {
-    func cardStyle() -> some View {
-        modifier(GlassStyle(shape: RoundedRectangle(cornerRadius: 12), fallback: AnyShapeStyle(.quinary)))
+    /// Floats over a map or a window's content.
+    func glass(in shape: some Shape, tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(GlassStyle(shape: shape, tint: tint, interactive: interactive))
     }
 
-    func chipStyle(selected: Bool = false) -> some View {
-        modifier(GlassStyle(
-            shape: Capsule(), tint: selected ? .accentColor : nil, interactive: true,
-            fallback: selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary)
-        ))
+    /// A panel of glass, like the sheet over the map.
+    func glassSheet(cornerRadius: CGFloat = 22) -> some View {
+        // Toned down towards the window's color: a colorful map under it would leave small text without contrast.
+        glass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: Color(nsColor: .windowBackgroundColor).opacity(0.4))
     }
 
-    /// Small capsule for labels like the provider name.
-    func badgeStyle() -> some View {
-        modifier(GlassStyle(shape: Capsule(), fallback: AnyShapeStyle(.quaternary)))
+    /// Something to press on a sheet: a fill, since glass doesn't go on glass.
+    func pressable(selected: Bool = false) -> some View {
+        background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: Capsule())
+            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .contentShape(Capsule())
+    }
+}
+
+/// The button with words, one size everywhere. In color only when there's something to decide.
+struct TextButtonStyle: ButtonStyle {
+    var isProminent = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isTinted = isProminent && isEnabled
+        configuration.label
+            .fontWeight(.medium)
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .frame(height: 30)
+            .foregroundStyle(isTinted ? AnyShapeStyle(.white) : isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .background(isTinted ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Capsule())
+    }
+}
+
+/// Small choices in a row: times, lines, stations.
+struct ChipStyle: ButtonStyle {
+    var selected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .pressable(selected: selected)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// Lights up under the pointer, and stays lit when it's the chosen one.
+private struct HoverFill<S: Shape>: ViewModifier {
+    let shape: S
+    let isOn: Bool
+    let outset: CGFloat
+    /// A plain `State` value: the `@State` macro needs a plugin the Command Line Tools lack.
+    private var isHovered = State(initialValue: false)
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(shape: S, isOn: Bool = false, outset: CGFloat = 0) {
+        self.shape = shape
+        self.isOn = isOn
+        self.outset = outset
     }
 
-    func mapButtonStyle() -> some View {
-        modifier(GlassStyle(shape: Circle(), interactive: true, fallback: AnyShapeStyle(.regularMaterial)))
+    func body(content: Content) -> some View {
+        content
+            .background {
+                shape.fill(.primary.opacity(isOn ? 0.13 : isHovered.wrappedValue && isEnabled ? 0.07 : 0)).padding(.horizontal, -outset)
+            }
+            .onHover { isHovered.wrappedValue = $0 }
+    }
+}
+
+/// Every row that does something when clicked.
+struct RowButtonStyle: ButtonStyle {
+    var isSelected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .modifier(HoverFill(shape: .rect(cornerRadius: 8, style: .continuous), isOn: isSelected, outset: 8))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// An icon to press.
+struct ToolButton: View {
+    let icon: String
+    let help: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 30, height: 30)
+                .modifier(HoverFill(shape: Circle()))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// The bar at the bottom, the same everywhere: what there is to do at the left, everything else in icons at the right.
+struct BottomBar<Action: View, Tools: View>: View {
+    @ViewBuilder let action: () -> Action
+    @ViewBuilder let tools: () -> Tools
+
+    var body: some View {
+        HStack(spacing: 2) {
+            action()
+            Spacer(minLength: 6)
+            tools()
+        }
+    }
+}
+
+/// The column of times in front of rows: wider where they say AM and PM.
+enum TimeColumn {
+    static let width: CGFloat = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current)?.contains("a") == true ? 74 : 50
+}
+
+/// A row of a list on the sheet: a time or an icon, what it's about with a line under it, and something at the end.
+struct SheetRow<Leading: View, Label: View, Trailing: View>: View {
+    var leadingWidth = TimeColumn.width
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            // Keeps its place with nothing in it.
+            ZStack { leading() }.lineLimit(1).frame(width: leadingWidth, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) { label() }
+            Spacer(minLength: 6)
+            trailing().foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+    }
+}
+
+/// How something is going, as a color.
+enum Tone {
+    case plain, quiet, good, warning, bad, accent
+
+    var color: Color {
+        switch self {
+        case .plain: .primary
+        case .quiet: .secondary
+        case .good: .green
+        case .warning: .orange
+        case .bad: .red
+        case .accent: .accentColor
+        }
     }
 
-    /// Map buttons that belong together, stacked in one glass capsule like Apple Maps.
-    func mapControlGroupStyle() -> some View {
-        modifier(GlassStyle(shape: Capsule(), fallback: AnyShapeStyle(.regularMaterial)))
-    }
+    /// Five minutes or more is red, as everywhere else in the app.
+    static func delay(_ minutes: Int) -> Tone { minutes >= 5 ? .bad : minutes > 0 ? .warning : .good }
+}
 
-    func actionButtonStyle() -> some View {
-        modifier(ActionButtonStyle())
+struct DelayBadge: View {
+    let minutes: Int?
+
+    var body: some View {
+        if let minutes, minutes != 0 {
+            Text(minutes > 0 ? "+\(minutes)" : "\(minutes)")
+                .foregroundStyle(minutes < 0 ? AnyShapeStyle(.secondary) : AnyShapeStyle(Tone.delay(minutes).color))
+                .fontWeight(.semibold)
+                .monospacedDigit()
+        }
     }
 }
