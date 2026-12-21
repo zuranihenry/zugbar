@@ -109,6 +109,12 @@ public struct TripRecorder: Sendable {
             ongoing = started
             return finished
         }
+        if current.from == "?", !status.stops.isEmpty {
+            // Boarded before the stops were known, which can come from online a while later: where the train was then.
+            let boarded = current.path.path?.lines.first?.first.flatMap { Self.stop(at: $0, in: status) }
+                ?? status.stops.last { $0.passed && ($0.departure ?? $0.arrival ?? .distantPast) <= current.start }
+            current.from = (boarded ?? status.stops[0]).name
+        }
         let seconds = date.timeIntervalSince(current.last)
         if let speed = status.speed, let previous = current.status.speed, (0...60).contains(seconds) {
             // Portal fixes lag and change only every ~10 s, far less often than we poll; their speed doesn't.
@@ -148,12 +154,12 @@ public struct TripRecorder: Sendable {
     }
 
     /// Takes up the newest logged trip again when the app was restarted in the middle of it: the same train, heard
-    /// from within a few hours, still calling where the trip began. The trip goes on under the same ID, so the log
+    /// from within a few hours, still calling where the trip began, as far as its stops are known yet. The trip goes on under the same ID, so the log
     /// keeps one entry for the ride instead of one for each start of the app.
     public mutating func resume(_ trip: Trip, with status: TrainStatus, at date: Date) -> Bool {
         guard ongoing == nil, paused == nil, !status.isOnline, let train = status.trainName, let position = status.position,
               TrainName.same(trip.train, train), date >= trip.end, date.timeIntervalSince(trip.end) <= Self.resumeWithin,
-              status.stops.contains(where: { $0.name == trip.from })
+              status.stops.isEmpty || status.stops.contains(where: { $0.name == trip.from })
         else { return false }
         // Where the trip left off: the end of its path, else the stop it was logged to.
         let left = trip.path?.lines.last?.last ?? status.stops.first { $0.name == trip.to }?.coordinate ?? position

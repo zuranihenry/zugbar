@@ -50,3 +50,20 @@ actor TripRoutes {
         while order.count > Self.capacity { routes[order.removeFirst()] = nil }
     }
 }
+
+/// The last answer with live times for each trip. Transitous loses a train's live data for minutes at a time and
+/// answers with the bare timetable then, so a train a quarter of an hour late would be on time again and again.
+actor LiveAnswers {
+    private var entries: [String: (data: Data, at: Date)] = [:]
+    /// Older answers are too old to go by.
+    static let lasts: TimeInterval = 15 * 60
+
+    func store(_ data: Data, for tripID: String, at now: Date) {
+        entries = entries.filter { now.timeIntervalSince($0.value.at) < Self.lasts }
+        entries[tripID] = (data, now)
+    }
+
+    func lookup(_ tripID: String, at now: Date) -> Data? {
+        entries[tripID].flatMap { now.timeIntervalSince($0.at) < Self.lasts ? $0.data : nil }
+    }
+}

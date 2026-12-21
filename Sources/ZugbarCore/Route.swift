@@ -115,6 +115,12 @@ public struct Route: Sendable, Equatable {
         zip(points, distances).filter { $0.1 >= start && $0.1 <= end }.map(\.0)
     }
 
+    /// The line between two distances, from exactly there to exactly there.
+    public func piece(from start: Double, to end: Double) -> [Coordinate] {
+        guard end > start, let first = coordinate(at: start), let last = coordinate(at: end) else { return [] }
+        return [first] + zip(points, distances).filter { $0.1 > start && $0.1 < end }.map(\.0) + [last]
+    }
+
     /// Decodes a Google encoded polyline.
     public static func decode(_ encoded: String, precision: Int = 5) -> [Coordinate] {
         var coordinates: [Coordinate] = []
@@ -165,6 +171,14 @@ public struct Route: Sendable, Equatable {
             (latitude, longitude) = (newLatitude, newLongitude)
         }
         return String(encoded)
+    }
+
+    /// The points between two places on it, both included; nil the wrong way round.
+    public func part(from start: Coordinate, to end: Coordinate) -> [Coordinate]? {
+        guard length > 0 else { return nil }
+        let from = projection(of: start).along, to = projection(of: end).along
+        guard to > from else { return nil }
+        return [start] + zip(points, distances).filter { $1 > from && $1 < to }.map(\.0) + [end]
     }
 }
 

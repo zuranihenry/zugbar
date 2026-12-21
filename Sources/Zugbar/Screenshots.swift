@@ -2,156 +2,114 @@ import AppKit
 import SwiftUI
 import ZugbarCore
 
-/// `Zugbar --screenshots docs/screenshots [station]` renders the panel with demo data for the README.
-/// With a station, it also renders the regional picker with that station's live departures.
+/// `Zugbar --screenshots <dir>` renders the README's pictures with demo data (kept as WebP in docs/screenshots: `cwebp -q 90`,
+/// panels 680 pixels wide, windows 1520), `--design-screenshots <dir>` every state of the panel, the window and the
+/// settings, to look over.
+///
+/// Real windows, out of sight, photographed as the system draws them: Liquid Glass and maps don't show in a view
+/// that's drawn into a picture.
 @MainActor
 enum Screenshots {
-    static func render(to directory: URL, station: String? = nil) {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    // MARK: What's shown
 
-        let defaults = settings(regional: false)
+    /// A fixed afternoon, so the timetable reads naturally.
+    private static let now = try! Date("2026-06-12T16:56:00Z", strategy: .iso8601)
 
-        // Fixed afternoon times so the timetable reads naturally.
-        let iceNow = try! Date("2026-06-12T16:56:00Z", strategy: .iso8601)
-        var ice = try! ICEPortal.parse(
-            status: DemoProvider.resource("demo_db_status"), trip: DemoProvider.resource("demo_db_trip"), now: iceNow
-        )
+    private static let ice: TrainStatus = {
+        var ice = try! ICEPortal.parse(status: DemoProvider.resource("demo_db_status"), trip: DemoProvider.resource("demo_db_trip"), now: now)
         ice.speed = 287
+        ice.vehicle = "ICE 4 (BR 412)"
+        ice.family = .ice4
+        ice.route = ice.route ?? DemoProvider.route
+        ice.position = ice.route.flatMap { route in ice.position.flatMap { route.coordinate(at: route.projection(of: $0).along) } }
+        return ice
+    }()
 
-        let nuremberg = ice.stops.first { $0.name == "Nürnberg Hbf" }!
-        let connection = Connection(
-            tripID: "demo", name: "RE 1", headsign: "Regensburg Hbf", station: nuremberg.name,
-            scheduledDeparture: nuremberg.scheduledArrival!.addingTimeInterval(14 * 60),
-            expectedDeparture: nuremberg.scheduledArrival!.addingTimeInterval(14 * 60), track: "12",
-            finalStop: "Regensburg Hbf", finalArrival: nuremberg.scheduledArrival!.addingTimeInterval(74 * 60)
-        )
-        let plan = JourneyPlan(trainName: ice.trainName!, destinationStopID: nuremberg.id, connection: connection)
-        for dark in [false, true] {
-            save(TrainMonitor(snapshot: ice, topSpeed: 300, now: iceNow, plan: plan), .english, dark: dark, dark ? "panel-ice-dark" : "panel-ice", in: directory, defaults: defaults)
-        }
+    private static let goal = ice.stops.first { $0.name == "Nürnberg Hbf" }!
 
-        // The window with the map beside the panel, for the top of the README in GitHub's light and dark themes.
-        for dark in [false, true] {
-            let window = StatusPanel(monitor: TrainMonitor(snapshot: ice, topSpeed: 300, now: iceNow, plan: plan), layout: .split)
-                .frame(width: 820, height: 540)
-            save(window, .english, dark: dark, dark ? "window-dark" : "window", in: directory, defaults: defaults)
-        }
-        // The newest few trips: the whole list would make the picture twice as tall.
-        let trips = TripLog(trips: Array(DemoTrips.log.trips.prefix(4)))
-        for dark in [false, true] {
-            save(TripsView(monitor: TrainMonitor(snapshot: nil), madeUp: trips), .english, dark: dark, dark ? "trips-dark" : "trips",
-                 in: directory, defaults: defaults)
-        }
+    private static func connection(minutes: Double = 14) -> Connection {
+        let leaves = goal.scheduledArrival!.addingTimeInterval(minutes * 60)
+        return Connection(tripID: "demo\(minutes)", name: "RE 1", headsign: "Regensburg Hbf", station: goal.name, scheduledDeparture: leaves,
+                          expectedDeparture: leaves, track: "12", finalStop: "Regensburg Hbf", finalArrival: leaves.addingTimeInterval(3600))
+    }
 
+    /// The demo train as it looks in each situation.
+    private static func monitor(_ situation: Situation, panel: PanelConfiguration = PanelConfiguration()) -> TrainMonitor {
+        guard situation != .planning else { return planning() }
+        var status = ice, date = now
+        var plan = JourneyPlan(trainName: ice.trainName!, destinationStopID: goal.id, connection: connection())
+        plan.seat = Seat(coach: "7", number: "61")
+        switch situation {
+        case .waiting:
+            plan = JourneyPlan(trainName: ice.trainName!, destinationStopID: ice.stops.last!.id, connection: nil)
+            plan.seat = Seat(coach: "7", number: "61")
+            plan.boardingStopID = goal.id
+            status.speed = nil
+        case .transfer:
+            plan.connection = connection(minutes: 6)
+            date = goal.arrival!.addingTimeInterval(-4 * 60)
+        case .pickUp:
+            plan.connection = nil
+            plan.seat = nil
+        case .planning, .onBoard: break
+        }
+        let monitor = TrainMonitor(snapshot: status, topSpeed: 300, now: date, plan: plan, panel: panel, staged: situation, coaches: true,
+                                   ride: madeUpRide(start: now.addingTimeInterval(-90 * 60)))
+        if situation == .transfer { monitor.alternatives.show([[connection(minutes: 20)], [connection(minutes: 36)]]) }
+        return monitor
+    }
+
+    private static func planning(routes: Bool = false) -> TrainMonitor {
         var history = TrainHistory()
         for day in 1...4 {
             let date = Date().addingTimeInterval(Double(-day) * 86_400)
             history.record(.train("ICE 123"), at: date)
             history.record(.train("ICE 1513"), at: date.addingTimeInterval(-3600))
         }
-
-        let discover = TrainMonitor(snapshot: nil, history: history)
-        discover.picker.loadLiveTrains()
-        wait { !discover.picker.liveTrains.isEmpty }
-        for dark in [false, true] {
-            save(discover, .english, dark: dark, dark ? "panel-discover-dark" : "panel-discover", in: directory, defaults: settings(regional: false))
+        let monitor = TrainMonitor(snapshot: nil, now: now, history: history)
+        monitor.picker.show(nil, live: liveTrains)
+        guard routes else { return monitor }
+        func leg(_ name: String, _ from: String, _ to: String, _ start: Double, _ minutes: Double, _ track: String, late: Double = 0, id: String? = nil) -> Connection {
+            let leaves = goal.scheduledArrival!.addingTimeInterval(start * 60)
+            return Connection(tripID: id ?? "\(name)\(start)", name: name, headsign: to, station: from, scheduledDeparture: leaves,
+                              expectedDeparture: leaves.addingTimeInterval(late * 60), track: track, finalStop: to,
+                              finalArrival: leaves.addingTimeInterval((minutes + late) * 60))
         }
+        monitor.picker.show(ice.stops[0].name, live: liveTrains)
+        let (start, end) = (ice.stops[0], ice.stops.last!)
+        let direct = Connection(tripID: "ice", name: ice.trainName!, headsign: end.name, station: start.name, scheduledDeparture: start.scheduledDeparture,
+                                expectedDeparture: start.departure, track: start.track, finalStop: end.name, finalArrival: end.arrival)
+        monitor.planner.show([
+            [direct],
+            [leg("ICE 1601", start.name, "Erfurt Hbf", -120, 105, "3", late: 4), leg("ICE 1007", "Erfurt Hbf", end.name, 0, 145, "9")],
+            [leg("ICE 507", start.name, end.name, -60, 240, "14")],
+        ], to: end.name, details: ["ice": ice])
+        return monitor
+    }
 
-        if let station {
-            let monitor = TrainMonitor(snapshot: nil)
-            monitor.picker.query = station
-            wait { !monitor.picker.stations.isEmpty }
-            if let first = monitor.picker.stations.first { monitor.picker.choose(first) }
-            wait { !monitor.picker.departures.isEmpty }
-            monitor.picker.loadLiveTrains()
-            wait { !monitor.picker.liveTrains.isEmpty }
-            for dark in [false, true] {
-                save(monitor, .english, dark: dark, dark ? "panel-regional-dark" : "panel-regional", in: directory, defaults: settings(regional: true))
+    /// Trains spread over the demo train's line and around it.
+    private static let liveTrains: [LiveTrain] = {
+        guard let points = ice.route?.points, points.count > 100 else { return [] }
+        let names = ["Berlin Hbf", "Halle (Saale) Hbf", "Erfurt Hbf", "Nürnberg Hbf", "München Hbf"]
+        return (0..<60).map { index -> LiveTrain in
+            let shift = Double((index * 37) % 13 - 6) * 0.45
+            let start = (index * 97) % (points.count * 3 / 4)
+            let line = points[start..<min(start + points.count / 6, points.count)].map {
+                Coordinate(latitude: $0.latitude + shift * 0.25, longitude: $0.longitude + shift)
             }
+            return LiveTrain(tripID: "\(index)", name: index % 4 == 0 ? "IC \(2010 + index)" : "ICE \(500 + index * 7)", from: names[index % 4],
+                             to: names[index % 4 + 1], averageSpeed: 110 + (index * 53) % 170, delayMinutes: index % 3 == 0 ? (index * 11) % 47 : 0,
+                             stretch: Route(points: line), departure: Date().addingTimeInterval(-900), arrival: Date().addingTimeInterval(1500))
         }
-        exit(0)
-    }
+    }()
 
-    private static func settings(regional: Bool, classic: Bool = true) -> UserDefaults {
-        let defaults = UserDefaults(suiteName: "zugbar.screenshots")!
-        defaults.removePersistentDomain(forName: "zugbar.screenshots")
-        defaults.set(regional, forKey: "regionalTrains")
-        // Map tiles don't load offscreen; an empty grid looks broken.
-        defaults.set(false, forKey: "showMap")
-        // Liquid Glass doesn't render offscreen, so screenshots use the classic look.
-        defaults.set(classic, forKey: "classicDesign")
-        defaults.set(true, forKey: "solidBackground")
-        return defaults
-    }
-
-    private static func wait(timeout: TimeInterval = 15, until condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition(), Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    /// Made-up arrival estimates, `minutes` behind what's reported.
+    private static func estimates(_ minutes: Double) -> [ArrivalEstimate] {
+        ice.stops.filter { !$0.passed }.enumerated().compactMap { index, stop -> ArrivalEstimate? in
+            guard let time = stop.arrival?.addingTimeInterval(index < 3 ? minutes * 60 : 60) else { return nil }
+            return ArrivalEstimate(stopID: stop.id, arrival: time, earliest: time.addingTimeInterval(-100), latest: time.addingTimeInterval(200),
+                                   fastest: time.addingTimeInterval(index == 0 ? -120 : -1200))
         }
-    }
-
-    private static func save(
-        _ monitor: TrainMonitor, _ language: AppLanguage, dark: Bool, _ name: String,
-        in directory: URL, defaults: UserDefaults
-    ) {
-        save(StatusPanel(monitor: monitor), language, dark: dark, name, in: directory, defaults: defaults)
-    }
-
-    /// Settings tabs, for checking layout (not used in the README).
-    static func renderSettings(to directory: URL) {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let monitor = TrainMonitor(snapshot: nil)
-        let defaults = settings(regional: false)
-        save(GeneralSettings(monitor: monitor), .german, dark: true, "settings-general", in: directory, defaults: defaults)
-        save(NotificationSettingsView(monitor: monitor), .german, dark: true, "settings-notifications", in: directory, defaults: defaults)
-        save(DebugSettings(monitor: monitor), .german, dark: true, "settings-debug", in: directory, defaults: defaults)
-        save(MenuBarSettings(), .german, dark: true, "settings-menubar", in: directory, defaults: defaults)
-        save(TripsView(monitor: monitor, madeUp: DemoTrips.log), .german, dark: true, "settings-trips", in: directory, defaults: defaults)
-        let iceNow = try! Date("2026-06-12T16:56:00Z", strategy: .iso8601)
-        let ice = try! ICEPortal.parse(status: DemoProvider.resource("demo_db_status"), trip: DemoProvider.resource("demo_db_trip"), now: iceNow)
-        let window = StatusPanel(monitor: TrainMonitor(snapshot: ice, now: iceNow), layout: .column(mapHeight: 240))
-        save(window, .german, dark: true, "window", in: directory, defaults: defaults)
-        let split = StatusPanel(monitor: TrainMonitor(snapshot: ice, now: iceNow), layout: .split).frame(width: 820, height: 620)
-        save(split, .german, dark: true, "window-split", in: directory, defaults: defaults)
-        // Every train drawing at panel size and enlarged, and a header where a long destination meets one.
-        for dark in [false, true] {
-            let sheet = VStack(alignment: .leading, spacing: 10) {
-                ForEach(TrainFamily.allCases, id: \.self) { family in
-                    HStack(spacing: 16) {
-                        Text(family.rawValue).font(.caption).frame(width: 50, alignment: .leading)
-                        TrainSilhouette(family: family)
-                        TrainSilhouette(family: family, height: 40)
-                    }
-                }
-            }
-            .padding(14)
-            save(sheet, .german, dark: dark, dark ? "silhouettes-dark" : "silhouettes", in: directory, defaults: defaults)
-        }
-        // Headers with a drawing: popover and window, classic and current design, short and long destination.
-        var railjet = try! OEBBRailnet.parse(combined: DemoProvider.resource("demo_oebb"), now: iceNow)
-        var longRailjet = railjet
-        longRailjet.destination = "Bregenz über einen sehr langen Zielbahnhofsnamen"
-        var plain = ice
-        plain.family = nil
-        railjet.stops = Array(railjet.stops.suffix(2))
-        for (name, status) in [("ice", ice), ("ice-plain", plain), ("railjet", railjet), ("railjet-long", longRailjet)] {
-            for classic in [true, false] {
-                let design = settings(regional: false, classic: classic)
-                let suffix = "\(name)\(classic ? "" : "-current")"
-                let monitor = TrainMonitor(snapshot: status, now: iceNow)
-                save(StatusPanel(monitor: monitor), .german, dark: !classic, "header-popover-\(suffix)", in: directory, defaults: design)
-                save(StatusPanel(monitor: monitor, layout: .column(mapHeight: nil)), .german, dark: !classic, "header-window-\(suffix)", in: directory, defaults: design)
-            }
-        }
-        let ride = madeUpRide(start: iceNow)
-        save(RideCharts(trip: ride).frame(width: 312).padding(14), .english, dark: false, "ride-charts", in: directory, defaults: defaults)
-        save(RideCharts(trip: ride).frame(width: 440).padding(14), .german, dark: true, "ride-charts-history", in: directory, defaults: defaults)
-        exit(0)
     }
 
     /// 90 minutes with two stops, a stretch at 280 km/h, a Wi-Fi gap and a delay that grows after a reason comes up.
@@ -183,32 +141,185 @@ enum Screenshots {
                     distance: distance, topSpeed: 283, arrivalDelay: 6, samples: samples)
     }
 
-    private static func save<Content: View>(
-        _ content: Content, _ language: AppLanguage, dark: Bool, _ name: String,
-        in directory: URL, defaults: UserDefaults
-    ) {
-        let view = content
-            .environment(\.strings, Strings(language))
-            .environment(\.locale, language.locale)
-            .defaultAppStorage(defaults)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12)))
-            .padding(1)
+    // MARK: Pictures
 
-        let hosting = NSHostingView(rootView: view)
-        hosting.frame.size = hosting.fittingSize
-        let window = NSWindow(contentRect: hosting.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.contentView = hosting
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    @MainActor
+    private struct Look {
+        var directory: URL
+        var language = AppLanguage.german
+        var isDark = true
+        var defaults = settings()
+    }
 
-        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return }
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-        let url = directory.appendingPathComponent("\(name).png")
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        print("Wrote \(url.path) (\(rep.pixelsWide)×\(rep.pixelsHigh))")
+    static func render(to directory: URL) {
+        prepare(directory)
+        for dark in [false, true] {
+            let look = Look(directory: directory, language: .english, isDark: dark), suffix = dark ? "-dark" : ""
+            popover(monitor(.onBoard), "panel-ice" + suffix, look)
+            popover(planning(routes: true), "panel-plan" + suffix, look)
+            popover(monitor(.waiting), "panel-waiting" + suffix, look)
+            window(monitor(.onBoard), .train, "window" + suffix, look)
+            window(monitor(.onBoard), .trips, "trips" + suffix, look, trips: DemoTrips.log)
+        }
+        exit(0)
+    }
+
+    /// `only`: the names to render, by their beginning; all without one.
+    static func renderDesign(to directory: URL, only: String?) {
+        prepare(directory)
+        func wants(_ name: String) -> Bool { only.map { name.hasPrefix($0) } ?? true }
+        for dark in [true, false] {
+            let look = Look(directory: directory, isDark: dark), suffix = dark ? "" : "-light"
+            var band = PanelConfiguration()
+            for situation in Situation.allCases where situation != .planning { band.set(.band, in: situation) }
+            for situation in Situation.allCases {
+                if wants("panel-\(situation)") { popover(monitor(situation), "panel-\(situation)\(suffix)", look) }
+                if situation != .planning, wants("band-\(situation)") {
+                    popover(monitor(situation, panel: band), "band-\(situation)\(suffix)", look)
+                }
+                if wants("customize-\(situation)") {
+                    let monitor = monitor(situation, panel: band)
+                    monitor.panel.editing = situation
+                    popover(monitor, "customize-\(situation)\(suffix)", look)
+                }
+            }
+            if wants("options") {
+                let monitor = monitor(.onBoard, panel: band)
+                monitor.panel.editing = .onBoard
+                monitor.panel.showsOptions = true
+                popover(monitor, "options\(suffix)", look)
+            }
+            if wants("panel-routes") { popover(planning(routes: true), "panel-routes\(suffix)", look) }
+            if wants("panel-late") {
+                let plan = JourneyPlan(trainName: ice.trainName!, destinationStopID: goal.id)
+                popover(TrainMonitor(snapshot: ice, topSpeed: 300, now: now, plan: plan, arrivals: estimates(16), staged: .onBoard), "panel-late\(suffix)", look)
+            }
+            if wants("window-train") { window(monitor(.onBoard), .train, "window-train\(suffix)", look) }
+            let narrow = NSSize(width: 372, height: 620)
+            if wants("column-train") { window(monitor(.onBoard), .train, "column-train\(suffix)", look, size: narrow) }
+            if wants("column-transfer") { window(monitor(.transfer), .train, "column-transfer\(suffix)", look, size: narrow) }
+            if wants("column-plan") { window(planning(routes: true), .plan, "column-plan\(suffix)", look, size: narrow) }
+            if wants("column-map") { window(planning(), .map, "column-map\(suffix)", look, size: narrow) }
+            if wants("column-trips") { window(planning(), .trips, "column-trips\(suffix)", look, size: narrow, trips: DemoTrips.log) }
+            var bare = look
+            bare.defaults = settings(["windowShowMap": false])
+            if wants("window-bare") { window(monitor(.onBoard), .train, "window-bare\(suffix)", bare) }
+            if wants("window-customize") {
+                let monitor = monitor(.onBoard)
+                monitor.panel.editing = .onBoard
+                window(monitor, .train, "window-customize\(suffix)", look)
+            }
+            if wants("window-small") { window(monitor(.onBoard), .train, "window-small\(suffix)", look, size: NSSize(width: 780, height: 520)) }
+            if wants("window-plan") { window(planning(routes: true), .plan, "window-plan\(suffix)", look) }
+            if wants("window-map") { window(planning(), .map, "window-map\(suffix)", look) }
+            if wants("window-trips") { window(planning(), .trips, "window-trips\(suffix)", look, trips: DemoTrips.log) }
+            for tab in SettingsTab.allCases where wants("settings-\(tab)") {
+                shoot(SettingsRoot(monitor: TrainMonitor(snapshot: nil), tab: tab), size: NSSize(width: 680, height: 540), "settings-\(tab)\(suffix)", look)
+            }
+            if wants("settings-pairing") {
+                let phone = PhoneLink(phoneName: nil, isConnected: false, qrText: PairingSecret(bytes: Data(0..<32))!.qrText)
+                shoot(SettingsRoot(monitor: TrainMonitor(snapshot: nil, phone: phone), tab: .phone), size: NSSize(width: 680, height: 540),
+                      "settings-pairing\(suffix)", look)
+            }
+        }
+        exit(0)
+    }
+
+    private static func prepare(_ directory: URL) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Takes a while the first time, longer than a picture has.
+        _ = TrackBundle.shared
+    }
+
+    private static func settings(_ values: [String: Any] = [:]) -> UserDefaults {
+        let name = "zugbar.screenshots" + (values.isEmpty ? "" : ".other")
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        for (key, value) in values { defaults.set(value, forKey: key) }
+        return defaults
+    }
+
+    private static func window(_ monitor: TrainMonitor, _ page: WindowState.Page, _ name: String, _ look: Look,
+                               size: NSSize = NSSize(width: 1240, height: 800), trips: TripLog? = nil) {
+        let state = WindowState()
+        state.page = page
+        state.madeUpTrips = trips
+        if page == .map { state.liveTrain = liveTrains.first { $0.delayMinutes > 20 } }
+        shoot(MainWindow(monitor: monitor, window: state), size: size, name, look)
+    }
+
+    /// In a popover of its own, hanging off a window out of sight.
+    private static func popover(_ monitor: TrainMonitor, _ name: String, _ look: Look) {
+        // Its own material takes on what's behind it, and here that's nothing.
+        let panel = PanelView(monitor: monitor).background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
+        let hosting = NSHostingController(rootView: styled(panel, look))
+        hosting.sizingOptions = .preferredContentSize
+        let popover = NSPopover()
+        popover.contentViewController = hosting
+        popover.animates = false
+        // At the edge of nowhere its arrow would end up in a corner.
+        popover.setValue(true, forKey: "shouldHideAnchor")
+        popover.appearance = NSAppearance(named: look.isDark ? .darkAqua : .aqua)
+        let anchor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 60, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
+        anchor.setFrameOrigin(NSPoint(x: outOfSight, y: 1400))
+        anchor.orderFrontRegardless()
+        popover.show(relativeTo: anchor.contentView!.bounds, of: anchor.contentView!, preferredEdge: .minY)
+        settle()
+        // No text field with its text selected.
+        hosting.view.window?.makeFirstResponder(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        if let window = hosting.view.window { photograph(window, name, look) }
+        popover.close()
+        anchor.orderOut(nil)
+    }
+
+    private static func shoot(_ content: some View, size: NSSize, _ name: String, _ look: Look) {
+        let hosting = NSHostingController(rootView: styled(content, look))
+        hosting.sizingOptions = []
+        hosting.sceneBridgingOptions = .toolbars
+        let window = OffscreenWindow(contentViewController: hosting)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = content is SettingsRoot ? .visible : .hidden
+        window.appearance = NSAppearance(named: look.isDark ? .darkAqua : .aqua)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(size)
+        window.setFrameOrigin(NSPoint(x: outOfSight, y: 100))
+        window.orderFrontRegardless()
+        settle()
+        photograph(window, name, look)
+        window.orderOut(nil)
+    }
+
+    private static func styled(_ content: some View, _ look: Look) -> some View {
+        content
+            .environment(\.strings, Strings(look.language))
+            // Not with the region of whoever renders them.
+            .environment(\.locale, Locale(identifier: look.language.isGerman ? "de_DE" : "en_GB"))
+            .defaultAppStorage(look.defaults)
+    }
+
+    private static let outOfSight: CGFloat = -6000
+
+    /// Stays where it's put instead of being moved onto a screen.
+    private final class OffscreenWindow: NSWindow {
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    }
+
+    /// Time to lay out, load map tiles and draw.
+    private static func settle() { RunLoop.main.run(until: Date().addingTimeInterval(2.5)) }
+
+    private static func photograph(_ window: NSWindow, _ name: String, _ look: Look) {
+        // The function is marked unavailable for the screens' contents; for an app's own windows it still does it.
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return }
+        let capture = unsafeBitCast(symbol, to: Capture.self)
+        let including: UInt32 = 1 << 3, bestResolution: UInt32 = 1 << 3
+        guard let image = capture(.null, including, UInt32(window.windowNumber), bestResolution)?.takeRetainedValue() else { return print("No picture of \(name)") }
+        let url = look.directory.appendingPathComponent("\(name).png")
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
+        print("Wrote \(url.path) (\(image.width)×\(image.height))")
     }
 }

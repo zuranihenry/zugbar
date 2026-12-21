@@ -56,7 +56,10 @@ public struct SharedJourney: Equatable, Sendable {
         calendar.timeZone = timeZone
 
         var day = calendar.dateComponents([.year, .month, .day], from: now)
-        if let date = lines.lazy.compactMap({ Self.groups(#"^(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})$"#, in: $0) }).first,
+        // On a line of its own, or as bahn.de's website writes it: "Verbindung am So. 01.02.2026".
+        if let date = lines.lazy.compactMap({
+            Self.groups(#"^(?:Verbindung am (?:\p{L}+\.? )?)?(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})$"#, in: $0)
+        }).first,
            let written = Int(date[2]) {
             day = DateComponents(year: written < 100 ? 2000 + written : written, month: Int(date[1]), day: Int(date[0]))
         }
@@ -95,6 +98,29 @@ public struct SharedJourney: Equatable, Sendable {
                 departureTrack: from[3].split(separator: " ").first.map(String.init),
                 to: StationName.tidy(to[2]), arrival: arrival
             ))
+        }
+        // As bahn.de's website shares it, a line each for getting on and off, the train often by its number alone:
+        //     • von Astadt, Abfahrt 10:00 Uhr Gl. 1 mit 4567
+        //     • nach Bstadt, Ankunft 10:20 Uhr Gl. 2 mit 4567
+        if legs.isEmpty {
+            let stop = { (word: String, event: String) in
+                #"^(?:[•*·-] ?)?"# + word + #" (.+?), "# + event + #" (\d{1,2}):(\d{2})(?: Uhr)?(?: Gl\. (\S+))?(?: mit (.+))?$"#
+            }
+            for index in lines.indices.dropLast() {
+                guard let from = Self.groups(stop("von", "Abfahrt"), in: lines[index]),
+                      let to = Self.groups(stop("nach", "Ankunft"), in: lines[index + 1]),
+                      let departure = next(Array(from[1...2])), let arrival = next(Array(to[1...2]))
+                else { continue }
+                let train = from[4].trimmingCharacters(in: .whitespaces)
+                let product = String(train.prefix { $0.isLetter })
+                // A number alone doesn't say what runs; anything named must be a train.
+                guard !train.isEmpty, product.isEmpty ? train.allSatisfy(\.isNumber) : CalendarJourney.railProducts.contains(product.uppercased())
+                else { continue }
+                legs.append(Leg(
+                    train: train, from: StationName.tidy(from[0]), departure: departure,
+                    departureTrack: from[3].isEmpty ? nil : from[3], to: StationName.tidy(to[0]), arrival: arrival
+                ))
+            }
         }
         guard !legs.isEmpty else { return nil }
         self.legs = legs
@@ -147,6 +173,7 @@ extension Connection {
         resolved.expectedDeparture = departure.expected
         resolved.track = departure.track ?? track
         resolved.cancelled = departure.cancelled
+        resolved.live = departure.realTime
         resolved.portalStationID = nil
         return resolved
     }

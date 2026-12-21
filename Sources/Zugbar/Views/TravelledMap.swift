@@ -6,12 +6,17 @@ import ZugbarCore
 /// pan and zoom from there.
 struct TravelledMap: NSViewRepresentable {
     let network: TravelledNetwork
+    /// What sheets cover along the edges.
+    var covered = EdgeInsets()
+
+    /// Ridden once, a few times, and often.
+    static let looks: [(width: CGFloat, opacity: Double)] = [(2, 0.6), (3.5, 0.8), (5, 1)]
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> MKMapView {
         // A size from the start: fitting the lines needs one.
-        let map = MKMapView(frame: NSRect(x: 0, y: 0, width: 440, height: 240))
+        let map = FittingMapView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
         let configuration = MKStandardMapConfiguration(emphasisStyle: .muted)
         configuration.pointOfInterestFilter = .excludingAll
         map.preferredConfiguration = configuration
@@ -19,11 +24,13 @@ struct TravelledMap: NSViewRepresentable {
         map.isRotateEnabled = false
         map.showsZoomControls = true
         map.delegate = context.coordinator
+        map.resized = { [weak map, weak coordinator = context.coordinator] in if let map { coordinator?.fit(map) } }
         return map
     }
 
     func updateNSView(_ map: MKMapView, context: Context) {
-        guard context.coordinator.shown != network else { return }
+        guard context.coordinator.shown != network || context.coordinator.covered != covered else { return }
+        context.coordinator.covered = covered
         context.coordinator.shown = network
         map.removeOverlays(map.overlays)
         // One overlay per strength, weakest first so the often ridden lines end up on top.
@@ -36,20 +43,27 @@ struct TravelledMap: NSViewRepresentable {
             return overlay
         }
         map.addOverlays(overlays)
-        let bounds = overlays.reduce(MKMapRect.null) { $0.union($1.boundingMapRect) }
-        guard !bounds.isNull else { return }
-        map.setVisibleMapRect(bounds, edgePadding: NSEdgeInsets(top: 24, left: 24, bottom: 24, right: 24), animated: false)
+        context.coordinator.bounds = overlays.reduce(MKMapRect.null) { $0.union($1.boundingMapRect) }
+        context.coordinator.fit(map)
     }
 
+    @MainActor
     final class Coordinator: NSObject, MKMapViewDelegate {
         var shown: TravelledNetwork?
+        var covered = EdgeInsets()
+        var bounds = MKMapRect.null
+
+        func fit(_ map: MKMapView) {
+            guard !bounds.isNull else { return }
+            map.setVisibleMapRect(bounds, edgePadding: map.padding(for: covered, margin: 32), animated: false)
+        }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
             guard let lines = overlay as? MKMultiPolyline else { return MKOverlayRenderer(overlay: overlay) }
-            let strength = lines.title.flatMap(Int.init) ?? 0
+            let look = TravelledMap.looks[min(lines.title.flatMap(Int.init) ?? 0, 2)]
             let renderer = MKMultiPolylineRenderer(multiPolyline: lines)
-            renderer.strokeColor = NSColor.controlAccentColor.withAlphaComponent([0.6, 0.8, 1][min(strength, 2)])
-            renderer.lineWidth = [2, 3.5, 5][min(strength, 2)]
+            renderer.strokeColor = NSColor.controlAccentColor.withAlphaComponent(look.opacity)
+            renderer.lineWidth = look.width
             renderer.lineJoin = .round
             renderer.lineCap = .round
             return renderer

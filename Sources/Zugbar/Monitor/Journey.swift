@@ -42,11 +42,13 @@ final class Journey {
     private let planSet: () -> Void
     /// Not for the demo train, which DB doesn't know.
     private let loadsCoaches: () -> Bool
+    /// Whether the coaches are shown at all, also without a seat entered.
+    private let wantsCoaches: () -> Bool
 
     /// `snapshot`: a plan for rendering screenshots, instead of the saved one.
     init(
         snapshot: JourneyPlan?? = nil, client: TransitousClient, status: @escaping () -> TrainStatus?, now: @escaping () -> Date,
-        planSet: @escaping () -> Void, loadsCoaches: @escaping () -> Bool
+        planSet: @escaping () -> Void, loadsCoaches: @escaping () -> Bool, wantsCoaches: @escaping () -> Bool = { false }
     ) {
         // Before everything else is set, so it doesn't count as a change to save.
         if let snapshot { plan = snapshot }
@@ -55,6 +57,7 @@ final class Journey {
         self.now = now
         self.planSet = planSet
         self.loadsCoaches = loadsCoaches
+        self.wantsCoaches = wantsCoaches
         var destination: () -> Stop? = { nil }
         connections = ConnectionSearch(client: client) { .init(destination: destination(), now: now()) }
         destination = { [unowned self] in self.destination }
@@ -108,10 +111,23 @@ final class Journey {
     func take(_ suggestion: CalendarJourney.Suggestion) {
         guard let stop = status()?.stops.first(where: { $0.id == suggestion.stopID }) else { return }
         if plan?.destinationStopID != stop.id { toggleDestination(stop) }
+        defer { takeSeats(suggestion.seats) }
         guard !suggestion.rest.isEmpty, plan?.connection == nil else { return }
         chooseRoute(suggestion.route)
         sharedRetry = nil
         resolveSharedIfNeeded()
+    }
+
+    /// Puts reserved seats on the trains they're for: the one shown and those after it. The first one, if any was.
+    @discardableResult
+    func takeSeats(_ seats: [SeatReservation]) -> Seat? {
+        guard !seats.isEmpty, let train = status()?.trainName else { return nil }
+        var updated = plan ?? JourneyPlan(trainName: train)
+        guard updated.take(seats) > 0 else { return nil }
+        updated.updated = now()
+        plan = updated
+        refreshCoaches()
+        return updated.seat ?? updated.route.lazy.compactMap(\.seat).first
     }
 
     func removeConnection() {
@@ -131,15 +147,21 @@ final class Journey {
 
     /// Where the user's coach stops: at the boarding stop and destination, and where the connection leaves.
     func refreshCoaches() {
-        guard loadsCoaches(), let plan, let train = status()?.trainName else { return }
-        let now = now()
-        if plan.seat != nil {
-            for stop in [boarding, destination].compactMap({ $0 }) where !stop.cancelled {
-                coaches.load(train: train, at: stop, departure: stop.scheduledDeparture, track: stop.track, now: now)
-            }
+        guard loadsCoaches(), let status = status(), let train = status.trainName else { return }
+        let now = now(), wanted = wantsCoaches()
+        if plan?.seat != nil || wanted, let boarding, !boarding.passed, !boarding.cancelled {
+            coaches.load(train: train, at: boarding, departure: boarding.scheduledDeparture, track: boarding.track, now: now)
+        }
+        if plan?.seat != nil, let destination, !destination.cancelled {
+            coaches.load(train: train, at: destination, departure: destination.scheduledDeparture, track: destination.track, now: now)
+        }
+        // On the way any stop will do: the coaches stay the same, only the sectors change.
+        if wanted, coaches.latest(for: train) == nil, CoachSequence.numbersCoaches(train),
+           let stop = status.stops.first(where: { !$0.passed && !$0.cancelled && $0.scheduledDeparture != nil }) {
+            coaches.load(train: train, at: stop, departure: stop.scheduledDeparture, track: stop.track, now: now)
         }
         // The connection leaves from the station the followed train gets to, but from its own track.
-        if let connection = plan.connection, connection.seat != nil, let destination {
+        if let connection = plan?.connection, connection.seat != nil || wanted && CoachSequence.numbersCoaches(connection.name), let destination {
             coaches.load(train: connection.name, at: destination, departure: connection.scheduledDeparture,
                          track: connection.track, now: now)
         }
@@ -164,7 +186,7 @@ final class Journey {
         change(&updated)
         updated.updated = now()
         let isEmpty = updated.boardingStopID == nil && updated.destinationStopID == nil && updated.connection == nil
-            && updated.pendingBoarding == nil && updated.pendingDestination == nil
+            && updated.pendingBoarding == nil && updated.pendingDestination == nil && updated.seat == nil
         plan = isEmpty ? nil : updated
         if !isEmpty { planSet() }
         lastSnapshot = status.map { ($0, now(), plan?.connection) }
@@ -280,7 +302,7 @@ final class Journey {
         }
     }
 
-    private static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
+    static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
         UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 }

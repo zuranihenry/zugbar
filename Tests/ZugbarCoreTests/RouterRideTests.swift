@@ -82,6 +82,21 @@ struct MatcherTests {
         return TransitousClient.train(at: coordinate, heading: heading, in: decoded, now: now)?.name
     }
 
+    /// The middle of the box searched would otherwise be exactly where the user is.
+    @Test func searchesAroundARoundedPosition() async throws {
+        let client = TransitousClient { url in
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let corners = ["min", "max"].compactMap { name in items.first { $0.name == name }?.value?.split(separator: ",").compactMap { Double($0) } }
+            #expect(corners.count == 2)
+            for (axis, middle) in [50.12, 8.35].enumerated() {
+                #expect(abs((corners[0][axis] + corners[1][axis]) / 2 - middle) < 1e-9)
+            }
+            return Data("[]".utf8)
+        }
+        let fix = Icomera.Fix(coordinate: Coordinate(latitude: 50.12345, longitude: 8.34567), speed: 90, heading: 0, age: 0)
+        #expect(try await client.train(at: fix, heading: 0) == nil)
+    }
+
     @Test func direction() throws {
         let north = segment("RB 1", from: point(0), to: point(10), departedMinutesAgo: 5)
         let south = segment("RB 2", from: point(10), to: point(0), departedMinutesAgo: 5)

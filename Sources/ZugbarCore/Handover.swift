@@ -125,6 +125,20 @@ public enum Handover {
             guard let time = departure.scheduled ?? departure.expected else { return false }
             return abs(time.timeIntervalSince(wanted)) <= 90
         }
+        // Known by its number alone, "4711": the train with that number, "RE80 (4711)" or "RE 4711", or else the
+        // only train leaving at that very minute, from the same track where both name one: the train the other
+        // way often leaves the same minute.
+        if !connection.name.isEmpty, connection.name.allSatisfy(\.isNumber) {
+            if let numbered = atTime.first(where: { TrainStatus(provider: "", trainName: $0.displayName).trainNumber?.number == connection.name }) {
+                return numbered
+            }
+            let sameMinute = atTime.filter { ($0.scheduled ?? $0.expected).map { abs($0.timeIntervalSince(wanted)) < 60 } == true }
+            let digits = { (track: String?) in track.map { $0.filter(\.isNumber) } }
+            guard sameMinute.count == 1, let only = sameMinute.first,
+                  connection.track == nil || only.track == nil || digits(connection.track) == digits(only.track)
+            else { return nil }
+            return only
+        }
         let line = Transitous.normalize(TransitousClient.lineName(from: connection.name))
         if let named = atTime.first(where: {
             TrainName.same($0.displayName, connection.name) || Transitous.normalize($0.line) == line

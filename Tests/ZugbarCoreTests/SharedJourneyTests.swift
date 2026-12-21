@@ -105,6 +105,45 @@ struct SharedJourneyTests {
         #expect(legs[1].from == "Bstadt Nord" && legs[1].departure == local(11, 40))
     }
 
+    @Test func readsTheWebsitesFormat() throws {
+        let text = """
+            Verbindung am So. 01.02.2026
+            • von Astadt, Abfahrt 10:00 Uhr Gl. 2 mit 4567
+            • nach Bstadt(Fluss), Ankunft 10:09 Uhr Gl. 1 mit 4567
+            • von Bstadt(Fluss), Abfahrt 10:20 Uhr mit ICE 123
+            • nach Cstadt Hbf, Ankunft 11:00 Uhr Gl. 7 mit ICE 123
+            • von Cstadt Hbf, Abfahrt 11:10 Uhr mit Bus 40
+            • nach Cstadt Markt, Ankunft 11:20 Uhr mit Bus 40
+            Verbindung ansehen: https://www.example.com/start?vbid=0000
+            """
+        let legs = try #require(parse(text)).legs
+        #expect(legs.map(\.train) == ["4567", "ICE 123"])
+        #expect(legs.map(\.from) == ["Astadt", "Bstadt(Fluss)"])
+        #expect(legs.map(\.to) == ["Bstadt(Fluss)", "Cstadt Hbf"])
+        #expect(legs.map(\.departure) == [local(10, 0), local(10, 20)])
+        #expect(legs.map(\.arrival) == [local(10, 9), local(11, 0)])
+        #expect(legs.map(\.departureTrack) == ["2", nil])
+
+        // A train known by its number alone is the one the board names with that number, not the one the other
+        // way leaving the same minute.
+        func departure(_ id: String, _ name: String, track: String) -> TransitousClient.Departure {
+            TransitousClient.Departure(tripID: id, displayName: name, line: "RE7", headsign: nil, scheduled: local(10, 0),
+                                       expected: nil, track: track, cancelled: false, realTime: false)
+        }
+        let connection = legs[0].connection
+        let board = [departure("south", "RE7 (4566)", track: "Gl.1"), departure("north", "RE7 (4567)", track: "Gl.2")]
+        #expect(Handover.departure(for: connection, in: board)?.tripID == "north")
+        #expect(connection.resolved(with: board[1]).name == "RE7 (4567)")
+        // A board without numbers: the only train that minute, if it leaves from the same track.
+        #expect(Handover.departure(for: connection, in: [departure("north", "RE7", track: "Gl.2")])?.tripID == "north")
+        #expect(Handover.departure(for: connection, in: [departure("south", "RE7", track: "Gl.1")]) == nil)
+        #expect(Handover.departure(for: connection, in: [departure("a", "RE7", track: "Gl.2"), departure("b", "RE7", track: "Gl.2")]) == nil)
+        // Both directions of a line start and call at the same minutes: neither is a copy of the other.
+        #expect(TransitousClient.deduplicated([
+            departure("20260201_09:35_x_1", "RE7 (4566)", track: "1"), departure("20260201_09:35_x_2", "RE7 (4567)", track: "2"),
+        ]).count == 2)
+    }
+
     @Test func otherTextIsNoConnection() {
         #expect(parse("") == nil)
         #expect(parse("Ab morgen bin ich im Urlaub.\nAn alle: bis dann!") == nil)
@@ -147,6 +186,8 @@ struct SharedJourneyTests {
         #expect(Handover.departure(for: connection, in: [byLine]) == byLine)
         let kept = connection.resolved(with: byLine)
         #expect(kept.name == "RE2 (8901)" && kept.headsign == "Ystadt Hbf" && kept.track == "5")
+        // Read from the text, nothing says whether there's live data; the board does.
+        #expect(connection.live == nil && resolved.live == true && kept.live == false)
         #expect(TrainName.same(kept.name, "RE2") && TrainName.same(kept.name, "RE 2 (8901)"))
     }
 

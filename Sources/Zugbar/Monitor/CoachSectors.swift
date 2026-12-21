@@ -2,8 +2,8 @@ import Foundation
 import Observation
 import ZugbarCore
 
-/// DB's coach sequences for the trains and stops the user entered a coach for, so the cards can say which platform
-/// sector it stops in. Asked for sparingly, see `CoachSequencePolicy`.
+/// DB's coach sequences: which coaches a train has, what's in them, and which platform sector each stops in.
+/// Asked for sparingly, see `CoachSequencePolicy`: once per train while it's shown, and where the user gets on.
 @MainActor
 @Observable
 final class CoachSectors {
@@ -41,6 +41,11 @@ final class CoachSectors {
         guard let departure else { return nil }
         let spot = Spot(train: train, stop: stop.name, departure: departure)
         return isCurrent(spot, track: track) ? sequences[spot] : nil
+    }
+
+    /// The coaches of `train`, from whichever stop they were last asked about.
+    func latest(for train: String) -> CoachSequence? {
+        sequences.filter { TrainName.same($0.key.train, train) }.max { $0.key.departure < $1.key.departure }?.value
     }
 
     private func isCurrent(_ spot: Spot, track: String?) -> Bool {

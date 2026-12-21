@@ -26,6 +26,15 @@ public struct CoachSequence: Sendable, Equatable {
         /// The platform sector it stops in, e.g. "C".
         public var sector: String?
         public var closed: Bool
+        public var firstClass = false
+        public var secondClass = false
+        public var features: Set<Feature> = []
+        /// Meters along the platform.
+        public var start: Double?
+        public var end: Double?
+        /// Which of two coupled trains it belongs to, and where that one goes; they can part on the way.
+        public var part = 0
+        public var destination: String?
 
         public init(number: String, sector: String?, closed: Bool = false) {
             self.number = number
@@ -34,13 +43,39 @@ public struct CoachSequence: Sendable, Equatable {
         }
     }
 
+    /// What a coach has besides seats, in the order it's listed.
+    public enum Feature: String, Sendable, CaseIterable {
+        case restaurant, quiet, family, infants, bikes, wheelchair, comfort
+    }
+
+    public struct Sector: Sendable, Equatable {
+        public var name: String
+        public var start: Double
+        public var end: Double
+
+        public init(name: String, start: Double, end: Double) {
+            self.name = name
+            self.start = start
+            self.end = end
+        }
+    }
+
     public var track: String?
     /// In order along the platform, from sector A on. Two coupled trains count their coaches apart (21–29, 31–39).
     public var coaches: [Coach]
+    public var sectors: [Sector] = []
 
-    public init(track: String?, coaches: [Coach]) {
+    public init(track: String?, coaches: [Coach], sectors: [Sector] = []) {
         self.track = track
         self.coaches = coaches
+        self.sectors = sectors
+    }
+
+    /// Where the coupled trains go when they don't all go to the same place; a passenger can sit in the wrong one.
+    public var separateDestinations: [String] {
+        var destinations: [String] = []
+        for coach in coaches { if let goal = coach.destination, !destinations.contains(goal) { destinations.append(goal) } }
+        return destinations.count > 1 ? destinations : []
     }
 
     /// Coach `number` as the user typed it: "08" is coach 8. Nil when the train runs without it today.
@@ -142,14 +177,38 @@ public struct CoachSequenceClient: Sendable {
         struct Response: Decodable {
             let departurePlatform: String?
             let groups: [Group]
+            let platform: Platform?
         }
-        struct Group: Decodable { let vehicles: [Vehicle] }
+        struct Platform: Decodable { let sectors: [PlatformSector]? }
+        struct PlatformSector: Decodable {
+            let name: String?
+            let start: Double?
+            let end: Double?
+        }
+        struct Group: Decodable {
+            let vehicles: [Vehicle]
+            let transport: Transport?
+        }
+        struct Transport: Decodable { let destination: Goal? }
+        struct Goal: Decodable { let name: String? }
         struct Vehicle: Decodable {
             let wagonIdentificationNumber: Number?
             let status: String?
             let platformPosition: Position?
+            let type: Kind?
+            let amenities: [Amenity]?
         }
-        struct Position: Decodable { let sector: String? }
+        struct Kind: Decodable {
+            let category: String?
+            let hasFirstClass: Bool?
+            let hasEconomyClass: Bool?
+        }
+        struct Amenity: Decodable { let type: String? }
+        struct Position: Decodable {
+            let sector: String?
+            let start: Double?
+            let end: Double?
+        }
         /// A number in some answers, a string in others.
         struct Number: Decodable {
             let text: String
@@ -165,13 +224,44 @@ public struct CoachSequenceClient: Sendable {
 
         let response = try JSONDecoder().decode(Response.self, from: data)
         // Locomotives have no number; they aren't coaches anyone sits in.
-        let coaches = response.groups.flatMap(\.vehicles).compactMap { vehicle -> CoachSequence.Coach? in
-            guard let number = vehicle.wagonIdentificationNumber?.text.nilIfEmpty else { return nil }
-            return CoachSequence.Coach(
-                number: number, sector: vehicle.platformPosition?.sector?.nilIfEmpty, closed: vehicle.status == "CLOSED"
-            )
+        let coaches = response.groups.enumerated().flatMap { part, group in
+            group.vehicles.compactMap { vehicle -> CoachSequence.Coach? in
+                guard let number = vehicle.wagonIdentificationNumber?.text.nilIfEmpty else { return nil }
+                var coach = CoachSequence.Coach(
+                    number: number, sector: vehicle.platformPosition?.sector?.nilIfEmpty, closed: vehicle.status == "CLOSED"
+                )
+                coach.firstClass = vehicle.type?.hasFirstClass ?? false
+                coach.secondClass = vehicle.type?.hasEconomyClass ?? false
+                coach.features = features(category: vehicle.type?.category, amenities: (vehicle.amenities ?? []).compactMap(\.type))
+                (coach.start, coach.end) = (vehicle.platformPosition?.start, vehicle.platformPosition?.end)
+                coach.part = part
+                coach.destination = group.transport?.destination?.name.map(StationName.tidy)
+                return coach
+            }
         }
-        return CoachSequence(track: response.departurePlatform, coaches: coaches)
+        let sectors = (response.platform?.sectors ?? []).compactMap { sector -> CoachSequence.Sector? in
+            guard let name = sector.name?.nilIfEmpty, let start = sector.start, let end = sector.end, end > start else { return nil }
+            return CoachSequence.Sector(name: name, start: start, end: end)
+        }
+        return CoachSequence(track: response.departurePlatform, coaches: coaches, sectors: sectors)
+    }
+
+    /// DB's names for what a coach has. Matched by their beginnings: some come in several sizes or spellings.
+    private static func features(category: String?, amenities: [String]) -> Set<CoachSequence.Feature> {
+        var features: Set<CoachSequence.Feature> = []
+        if category?.contains("DININGCAR") == true { features.insert(.restaurant) }
+        for amenity in amenities {
+            switch amenity {
+            case "ZONE_QUIET": features.insert(.quiet)
+            case "ZONE_FAMILY": features.insert(.family)
+            case "CABIN_INFANT": features.insert(.infants)
+            case "SEATS_BAHN_COMFORT": features.insert(.comfort)
+            case _ where amenity.hasPrefix("BIKE"): features.insert(.bikes)
+            case _ where amenity.hasPrefix("WHEELCHAIR"): features.insert(.wheelchair)
+            default: break
+            }
+        }
+        return features
     }
 
     /// DB's station number for `stop`: on board an ICE or Railjet it's the stop's ID ("8000001_00"); for trains

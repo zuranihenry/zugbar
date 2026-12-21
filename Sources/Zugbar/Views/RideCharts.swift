@@ -62,7 +62,7 @@ struct RideCharts: View {
             }
             if let fastest, let speed = fastest.speed, speed > 0 {
                 PointMark(x: .value(strings.time, date(of: fastest)), y: .value(strings.speed, speed))
-                    .symbol { Image(systemName: "flame.fill").font(.system(size: 9)).foregroundStyle(.orange) }
+                    .symbol { Image(systemName: "gauge.with.dots.needle.100percent").font(.system(size: 11, weight: .semibold)).foregroundStyle(.orange) }
                     .accessibilityLabel(strings.top(speed))
             }
             if let selected = hover.wrappedValue { RuleMark(x: .value(strings.time, selected)).foregroundStyle(Color.secondary.opacity(0.6)) }

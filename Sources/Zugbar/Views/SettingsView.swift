@@ -1,26 +1,25 @@
+import CoreImage.CIFilterBuiltins
 import ServiceManagement
 import SwiftUI
 import ZugbarCore
 
-enum SettingsTab: CaseIterable {
-    case general, menuBar, notifications, trips, debug
+enum SettingsTab: CaseIterable, Hashable {
+    case general, notifications, phone, debug
 
     var icon: String {
         switch self {
         case .general: "gearshape"
-        case .menuBar: "menubar.rectangle"
-        case .notifications: "bell.badge"
-        case .trips: "clock.arrow.circlepath"
-        case .debug: "ladybug"
+        case .notifications: "bell"
+        case .phone: "iphone"
+        case .debug: "hammer"
         }
     }
 
     func title(_ strings: Strings) -> String {
         switch self {
         case .general: strings.general
-        case .menuBar: strings.menuBar
         case .notifications: strings.notifications
-        case .trips: strings.trips
+        case .phone: strings.phone
         case .debug: strings.debug
         }
     }
@@ -29,23 +28,48 @@ enum SettingsTab: CaseIterable {
     func view(monitor: TrainMonitor) -> some View {
         switch self {
         case .general: GeneralSettings(monitor: monitor)
-        case .menuBar: MenuBarSettings()
         case .notifications: NotificationSettingsView(monitor: monitor)
-        case .trips: TripsView(monitor: monitor)
+        case .phone: PhoneSettings(phone: monitor.phone)
         case .debug: DebugSettings(monitor: monitor)
         }
     }
 }
 
-/// Common frame for all tabs; the window resizes to each tab's height.
+/// The settings window: a sidebar like System Settings', and the chosen page next to it.
+struct SettingsRoot: View {
+    let monitor: TrainMonitor
+    /// A plain `State` value: the `@State` macro needs a plugin the Command Line Tools lack.
+    private var selection: State<SettingsTab?>
+    @Environment(\.strings) private var strings
+
+    init(monitor: TrainMonitor, tab: SettingsTab = .general) {
+        self.monitor = monitor
+        selection = State(initialValue: tab)
+    }
+
+    var body: some View {
+        let tab = selection.wrappedValue ?? .general
+        NavigationSplitView {
+            List(selection: selection.projectedValue) {
+                ForEach(SettingsTab.allCases, id: \.self) { Label($0.title(strings), systemImage: $0.icon).tag($0) }
+            }
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
+        } detail: {
+            tab.view(monitor: monitor)
+                // Its own scroll position for each page.
+                .id(tab)
+                .windowTitle(tab.title(strings))
+        }
+    }
+}
+
+/// What every page is made of. Names speak for themselves; what doesn't fit into one is a tooltip.
 private struct SettingsPane<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
-    /// Scrolls when the content outgrows the window (rows that appear later, a tall tab on a small screen).
     var body: some View {
-        Form { content() }
-            .formStyle(.grouped)
-            .frame(width: 480)
+        Form { content() }.formStyle(.grouped)
     }
 }
 
@@ -53,17 +77,25 @@ struct GeneralSettings: View {
     let monitor: TrainMonitor
     @Environment(\.strings) private var strings
     @AppStorage("language") private var language = AppLanguage.system
-    @AppStorage("regionalTrains") private var regionalTrains = true
-    @AppStorage("minTransferMinutes") private var minTransfer = 0
+    @AppStorage(UpdateChecker.enabledKey) private var checkForUpdates = true
+    @AppStorage(DataSaver.settingKey) private var dataSaving = DataSaving.automatic
     @AppStorage("estimatedSpeed") private var estimatedSpeed = true
     @AppStorage("trackProfiles") private var trackProfiles = false
     @AppStorage("learnSpeeds") private var learnSpeeds = true
-    @AppStorage("showLandmarks") private var showLandmarks = true
-    @AppStorage(UpdateChecker.enabledKey) private var checkForUpdates = true
-    @AppStorage(DataSaver.settingKey) private var dataSaving = DataSaving.automatic
 
     var body: some View {
         SettingsPane {
+            Section {
+                HStack(spacing: 12) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Zugbar").font(.title3.weight(.semibold))
+                        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                            Text(version).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
             Section {
                 Picker(strings.language, selection: $language) {
                     ForEach(AppLanguage.allCases) { Text(strings.name(of: $0)).tag($0) }
@@ -73,259 +105,106 @@ struct GeneralSettings: View {
                     .onChange(of: checkForUpdates) { _, enabled in if enabled { monitor.updates.check() } }
             }
             Section {
-                Toggle(isOn: $regionalTrains) {
-                    Text(strings.regionalTrains)
-                    Text(strings.regionalTrainsHint)
-                }
-                Picker(selection: $minTransfer) {
-                    ForEach([0, 5, 10, 15, 20], id: \.self) { Text(strings.minTransferChoice($0)).tag($0) }
-                } label: {
-                    Text(strings.minTransfer)
-                    Text(strings.minTransferHint)
-                }
-                Toggle(isOn: $estimatedSpeed) {
-                    Text(strings.estimatedSpeedSetting)
-                    Text(strings.estimatedHelp)
-                }
-                Toggle(isOn: $trackProfiles) {
-                    Text(strings.trackProfiles)
-                    Text(strings.trackProfilesHint)
-                }
-                .disabled(!estimatedSpeed)
-                Toggle(isOn: $learnSpeeds) {
-                    Text(strings.learnSpeeds)
-                    Text(strings.learnHint)
-                }
-                Toggle(isOn: Binding(get: { monitor.calendar.isOn }, set: { monitor.calendar.set($0) })) {
-                    Text(strings.calendarJourney)
-                    Text(strings.calendarJourneyHint)
-                }
-                .disabled(!monitor.calendar.isAvailable)
-                Toggle(isOn: $showLandmarks) {
-                    Text(strings.landmarks)
-                    Text(strings.landmarksHint)
-                }
-                Picker(selection: $dataSaving) {
+                Picker(strings.dataSaving, selection: $dataSaving) {
                     ForEach(DataSaving.allCases) { Text(strings.name(of: $0)).tag($0) }
-                } label: {
-                    Text(strings.dataSaving)
-                    Text(strings.dataSavingHint)
                 }
-            }
-            Section(strings.data) {
-                LabeledContent(strings.suggestionHistory) {
-                    Button(strings.clear, role: .destructive) { monitor.clearHistory() }
-                }
-                LabeledContent(strings.destinationAndConnection) {
-                    Button(strings.clear, role: .destructive) { monitor.journey.clear() }
-                }
-                LabeledContent(strings.learnedSpeeds(monitor.estimates.learnedCellCount)) {
-                    Button(strings.clear, role: .destructive) { monitor.estimates.clearLearnedSpeeds() }
-                        .disabled(monitor.estimates.learnedCellCount == 0)
-                }
-                LabeledContent(strings.learnedWiFi(monitor.wifi.learnedCellCount)) {
-                    Button(strings.clear, role: .destructive) { monitor.wifi.clear() }
-                        .disabled(monitor.wifi.learnedCellCount == 0)
-                }
-            }
-        }
-    }
-
-}
-
-/// Trips recorded on board, with totals and CSV export.
-struct TripsView: View {
-    let monitor: TrainMonitor
-    /// Made-up trips to show instead of the user's own, for screenshots.
-    var madeUp: TripLog?
-    /// The year under review once the user stepped away from the default. A plain `State` value: the `@State`
-    /// macro needs a plugin the Command Line Tools lack.
-    private var chosenYear = State<Int?>(initialValue: nil)
-    @Environment(\.strings) private var strings
-
-    /// Spelled out: older compilers make the memberwise one private because of `chosenYear`.
-    init(monitor: TrainMonitor, madeUp: TripLog? = nil) {
-        self.monitor = monitor
-        self.madeUp = madeUp
-    }
-
-    var body: some View {
-        // Demo mode shows made-up trips, so the tab has something on it without a ride.
-        let log = madeUp ?? (monitor.demoMode ? DemoTrips.log : monitor.trips.log)
-        let network = TravelledNetwork(trips: log.trips)
-        // Latest first. This year, or the last one with trips; a chosen year stays until its trips are gone.
-        let years = log.years()
-        let year = chosenYear.wrappedValue.flatMap { years.contains($0) ? $0 : nil } ?? years.first ?? 0
-        let index = years.firstIndex(of: year) ?? 0
-        SettingsPane {
-            if log.trips.isEmpty {
-                Text(strings.noTrips).foregroundStyle(.secondary)
-            } else {
-                Section {
-                    YearReviewGrid(review: log.review(year: year))
-                    Button(strings.exportCSV) { export(log) }
-                } header: {
-                    HStack(spacing: 4) {
-                        Text(String(year)).monospacedDigit()
-                        Spacer()
-                        // Only years with trips, and no arrows while there is just one.
-                        if years.count > 1 {
-                            Button { chosenYear.wrappedValue = years[index + 1] } label: { Image(systemName: "chevron.left") }
-                                .disabled(index + 1 >= years.count)
-                                .help(strings.earlierYear).accessibilityLabel(strings.earlierYear)
-                            Button { chosenYear.wrappedValue = years[index - 1] } label: { Image(systemName: "chevron.right") }
-                                .disabled(index == 0)
-                                .help(strings.laterYear).accessibilityLabel(strings.laterYear)
-                        }
+                .help(strings.dataSavingHint)
+                Toggle(strings.trackProfiles, isOn: $trackProfiles).help(strings.trackProfilesHint).disabled(!estimatedSpeed)
+                Toggle(strings.learnSpeeds, isOn: $learnSpeeds).help(strings.learnHint)
+                LabeledContent(strings.storedData) {
+                    Menu(strings.clear) {
+                        Button(strings.suggestionHistory) { monitor.clearHistory() }
+                        Button(strings.destinationAndConnection) { monitor.journey.clear() }
+                        Button(strings.learnedSpeeds(monitor.estimates.learnedCellCount)) { monitor.estimates.clearLearnedSpeeds() }
+                            .disabled(monitor.estimates.learnedCellCount == 0)
+                        Button(strings.learnedWiFi(monitor.wifi.learnedCellCount)) { monitor.wifi.clear() }
+                            .disabled(monitor.wifi.learnedCellCount == 0)
                     }
-                    .buttonStyle(.borderless)
+                    .fixedSize()
                 }
-                Section {
-                    if network.isEmpty {
-                        // Trips from before paths were kept: nothing to draw yet.
-                        Text(strings.travelledMapEmpty).font(.caption).foregroundStyle(.secondary)
-                    } else if DataSaver.shared.isOn {
-                        Text(strings.travelledMapSavingData).font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        TravelledMap(network: network)
-                            .frame(height: 240)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .accessibilityLabel(strings.travelledMap)
-                    }
-                } footer: {
-                    if !network.isEmpty, !DataSaver.shared.isOn {
-                        Text(strings.travelledMapHint(missing: log.trips.count - network.tripCount))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                Section {
-                    ForEach(log.trips) { trip in
-                        Group {
-                            // Trips recorded before there were charts have no samples.
-                            if (trip.samples?.count ?? 0) > 1 {
-                                DisclosureGroup { RideCharts(trip: trip).padding(.vertical, 4) } label: { TripRow(trip: trip) }
-                            } else {
-                                TripRow(trip: trip)
-                            }
-                        }
-                        .contextMenu {
-                            Button(strings.deleteTrip, role: .destructive) { monitor.trips.delete(trip.id) }
-                                .disabled(madeUp != nil || monitor.demoMode)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func export(_ log: TripLog) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Zugbar.csv"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? log.csv().write(to: url, atomically: true, encoding: .utf8)
-    }
-}
-
-/// A year in a few figures, three to a row. A figure without data behind it is left out.
-private struct YearReviewGrid: View {
-    let review: YearReview
-    @Environment(\.strings) private var strings
-
-    private struct Figure: Identifiable {
-        let value: String
-        let label: String
-        var help: String?
-        var id: String { label }
-    }
-
-    var body: some View {
-        let figures = figures
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-            ForEach(Array(stride(from: 0, to: figures.count, by: 3)), id: \.self) { row in
-                GridRow {
-                    ForEach(figures[row..<min(row + 3, figures.count)]) { cell($0) }
-                }
-            }
-            // Two station names need the whole width.
-            if let pair = review.mostRidden {
-                cell(Figure(value: "\(pair.from) ↔ \(pair.to)", label: strings.reviewMostRidden(pair.count)))
-                    .gridCellColumns(3)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var figures: [Figure] {
-        var figures = [
-            Figure(value: review.trips.formatted(), label: strings.reviewTrips(review.trips)),
-            Figure(value: "\(Int(review.distance.rounded()).formatted()) km", label: strings.reviewDistance),
-            Figure(value: Self.duration(review.duration), label: strings.reviewDuration),
-        ]
-        if let percent = review.onTimePercent {
-            figures.append(Figure(value: strings.reviewPercent(percent), label: strings.reviewOnTime(of: review.tripsWithDelay),
-                                  help: strings.reviewOnTimeHelp))
-            figures.append(Figure(value: "\(review.delayMinutes.formatted()) min", label: strings.reviewDelay))
-        }
-        if let fastest = review.fastest {
-            figures.append(Figure(value: "\(fastest.topSpeed) km/h", label: strings.reviewFastest(fastest.train)))
-        }
-        return figures
-    }
-
-    private func cell(_ figure: Figure) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(figure.value).font(.title3).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            Text(figure.label).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .help(figure.help ?? "")
-        .accessibilityElement(children: .combine)
-    }
-
-    static func duration(_ seconds: TimeInterval) -> String {
-        let hours = Int(seconds / 3600), minutes = Int(seconds / 60) % 60
-        return hours > 0 ? "\(hours.formatted()) h \(minutes) min" : "\(minutes) min"
-    }
-}
-
-private struct TripRow: View {
-    let trip: Trip
-    @Environment(\.strings) private var strings
-    @Environment(\.locale) private var locale
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                // The origin gives way first: the destination is what tells trips apart.
-                HStack(spacing: 0) {
-                    Text("\(trip.train) · \(trip.from)").lineLimit(1)
-                    Text(" → \(trip.to)").lineLimit(1).layoutPriority(1)
-                }
-                Text(details).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if let refund = trip.refund, let delay = trip.arrivalDelay {
-                // An hour or more late: part of the fare may be due back.
-                Image(systemName: "eurosign.circle")
+            } footer: {
+                Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .help(strings.refundMarker(delay, percent: refund.rawValue))
-                    .accessibilityLabel(strings.refundMarker(delay, percent: refund.rawValue))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            DelayBadge(minutes: trip.arrivalDelay).font(.caption)
         }
-        .help("\(trip.train) · \(trip.from) → \(trip.to)")
-        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Pairing with the phone, by a QR code it scans.
+struct PhoneSettings: View {
+    let phone: PhoneLink
+    @Environment(\.strings) private var strings
+
+    var body: some View {
+        if let text = phone.qrText {
+            VStack(spacing: 16) {
+                if let code = QRCode.image(text) {
+                    Image(nsImage: code)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 200, height: 200)
+                        .padding(14)
+                        .background(.white, in: .rect(cornerRadius: 18, style: .continuous))
+                        .accessibilityLabel(strings.scanWithPhone)
+                }
+                Text(strings.scanWithPhone).font(.title3.weight(.semibold))
+                bluetooth
+                Button(strings.cancel) { phone.cancelPairing() }.controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let name = phone.phoneName {
+            SettingsPane {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: SettingsTab.phone.icon).font(.title).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).font(.headline)
+                            Text(phone.isConnected ? strings.phoneConnected : strings.phoneNotConnected).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(strings.unpair, role: .destructive) { phone.unpair() }
+                    }
+                }
+                if phone.bluetoothDenied { Section { bluetooth } }
+            }
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: SettingsTab.phone.icon).font(.system(size: 44, weight: .light)).foregroundStyle(.secondary)
+                VStack(spacing: 3) {
+                    Text(strings.pairPhone).font(.title3.weight(.semibold))
+                    Text(strings.pairPhoneHint).foregroundStyle(.secondary)
+                }
+                Button(strings.pair) { phone.startPairing() }.buttonStyle(.borderedProminent).controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
-    private var details: String {
-        let date = trip.start.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(locale))
-        let hours = Int(trip.duration / 3600), minutes = Int(trip.duration / 60) % 60
-        let duration = hours > 0 ? "\(hours) h \(minutes) min" : "\(minutes) min"
-        return "\(date) · \(Int(trip.distance.rounded())) km · \(duration) · \(strings.top(trip.topSpeed))"
+    /// Off for Zugbar in System Settings; they then only connect on a shared network.
+    @ViewBuilder private var bluetooth: some View {
+        if phone.bluetoothDenied {
+            HStack {
+                Label(strings.bluetoothOff, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Button(strings.openSystemSettings) {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!)
+                }
+            }
+        }
+    }
+}
+
+enum QRCode {
+    static func image(_ text: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        // Drawn larger than shown, so its edges stay sharp.
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)),
+              let image = CIContext().createCGImage(output, from: output.extent)
+        else { return nil }
+        return NSImage(cgImage: image, size: output.extent.size)
     }
 }
 
@@ -346,139 +225,72 @@ final class LoginItem {
     }
 }
 
-struct MenuBarSettings: View {
-    @Environment(\.strings) private var strings
-    @AppStorage("showSpeed") private var showSpeed = true
-    @AppStorage("showUnit") private var showUnit = true
-    @AppStorage("menuBarEstimate") private var menuBarEstimate = true
-    /// The General setting the estimate in the menu bar needs.
-    @AppStorage("estimatedSpeed") private var estimatedSpeed = true
-    @AppStorage("showTopSpeedFlame") private var showTopSpeedFlame = true
-    @AppStorage("showStation") private var showStation = true
-    @AppStorage("stationStyle") private var stationStyle = MenuTitleOptions.StationStyle.automatic
-    @AppStorage("showCountdown") private var showCountdown = true
-    @AppStorage("minutesOnly") private var minutesOnly = false
-
-    var body: some View {
-        SettingsPane {
-            // One line at a fixed height: a preview that wraps differently per option would resize the
-            // window on every toggle, and quick toggling made the form lose its sections.
-            Section(strings.preview) {
-                Text(preview)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22)
-            }
-            Section {
-                Toggle(strings.speed, isOn: $showSpeed)
-                Toggle(strings.showUnit, isOn: $showUnit).disabled(!showSpeed)
-                Toggle(strings.flame, isOn: $showTopSpeedFlame).disabled(!showSpeed)
-                Toggle(isOn: $menuBarEstimate) {
-                    Text(strings.menuBarEstimate)
-                    Text(strings.menuBarEstimateHint)
-                }
-                .disabled(!showSpeed || !estimatedSpeed)
-            }
-            Section {
-                Toggle(strings.nextStation, isOn: $showStation)
-                Picker(strings.stationNames, selection: $stationStyle) {
-                    Text(strings.stationAutomatic).tag(MenuTitleOptions.StationStyle.automatic)
-                    Text(strings.stationFull).tag(MenuTitleOptions.StationStyle.full)
-                    Text(strings.stationCompact).tag(MenuTitleOptions.StationStyle.compact)
-                    Text(strings.stationShort).tag(MenuTitleOptions.StationStyle.short)
-                }
-                .disabled(!showStation)
-                Toggle(strings.countdown, isOn: $showCountdown).disabled(!showStation)
-                Toggle(strings.minutesOnly, isOn: $minutesOnly).disabled(!showStation || !showCountdown)
-            }
-        }
-    }
-
-    private var preview: String {
-        let now = Date()
-        let stop = Stop(id: "x", name: "Düsseldorf Flughafen Fernbahnhof", expectedArrival: now.addingTimeInterval(402))
-        let options = MenuTitleOptions(
-            showSpeed: showSpeed, showStation: showStation, showCountdown: showCountdown,
-            showTopSpeedFlame: showTopSpeedFlame, stationStyle: stationStyle, showUnit: showUnit, minutesOnly: minutesOnly
-        )
-        // Shortened like the menu bar's, so "Automatic" shows what it does.
-        let title = MenuTitle.fitted(options, width: MenuTitle.width) {
-            MenuTitle.make(status: TrainStatus(provider: "", stops: [stop], nextStopID: "x"),
-                           displaySpeed: 287, isTopSpeed: true, now: now, options: $0, nowLabel: strings.now)
-        }
-        return title.isEmpty ? "🚆" : title
-    }
-}
-
+/// Which ones, and when, is set where they matter: for each situation, under "Customize".
 struct NotificationSettingsView: View {
-    @Bindable var monitor: TrainMonitor
+    let monitor: TrainMonitor
     @Environment(\.strings) private var strings
     @AppStorage("notifications") private var notifications = true
-    @AppStorage("wifiAlerts") private var wifiAlerts = false
-    /// The General setting the Wi-Fi forecast comes from.
-    @AppStorage("learnSpeeds") private var learnSpeeds = true
 
     var body: some View {
-        @Bindable var journey = monitor.journey
         SettingsPane {
             if monitor.notificationPermission != .allowed, monitor.notificationPermission != nil {
                 Section { PermissionNotice(monitor: monitor, compact: false) }
             }
-            Section {
-                Toggle(strings.notifications, isOn: $notifications)
-            }
-            Section(strings.arrivalReminders) {
-                HStack(spacing: 6) {
-                    ForEach(NotificationSettings.reminderChoices, id: \.self) { minutes in
-                        Toggle(strings.minutesBefore(minutes), isOn: reminder(minutes, in: \.arrivalReminders))
-                            .toggleStyle(.button)
-                    }
-                }
-            }
-            .disabled(!notifications)
-            Section {
-                HStack(spacing: 6) {
-                    ForEach(NotificationSettings.reminderChoices, id: \.self) { minutes in
-                        Toggle(strings.minutesBefore(minutes), isOn: reminder(minutes, in: \.departureReminders))
-                            .toggleStyle(.button)
-                    }
-                }
-            } header: {
-                Text(strings.departureReminders)
-            } footer: {
-                Text(strings.departureRemindersHint).font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(!notifications)
-            Section {
-                Picker(strings.delayThreshold, selection: $journey.notificationSettings.delayThreshold) {
-                    ForEach(NotificationSettings.thresholdChoices, id: \.self) { Text(strings.minutesBefore($0)).tag($0) }
-                }
-                Toggle(strings.trackChanges, isOn: $journey.notificationSettings.trackChanges)
-                Toggle(strings.connectionAlerts, isOn: $journey.notificationSettings.connectionAlerts)
-                Toggle(strings.passengerRightsHint, isOn: $journey.notificationSettings.passengerRights)
-            }
-            .disabled(!notifications)
-            Section {
-                Toggle(isOn: $wifiAlerts) {
-                    Text(strings.wifiAlerts)
-                    Text(strings.wifiAlertsHint)
-                }
-                .disabled(!learnSpeeds)
+            Section { Toggle(strings.notifications, isOn: $notifications) }
+            ForEach([Situation.waiting, .onBoard, .transfer], id: \.self) { situation in
+                Section(strings.name(of: situation)) { NotificationRows(monitor: monitor, situation: situation) }
             }
             .disabled(!notifications)
         }
         .onAppear { monitor.refreshNotificationPermission() }
     }
+}
 
-    private func reminder(_ minutes: Int, in reminders: WritableKeyPath<NotificationSettings, Set<Int>>) -> Binding<Bool> {
-        Binding(
-            get: { monitor.journey.notificationSettings[keyPath: reminders].contains(minutes) },
-            set: { on in
-                if on { monitor.journey.notificationSettings[keyPath: reminders].insert(minutes) }
-                else { monitor.journey.notificationSettings[keyPath: reminders].remove(minutes) }
+/// The notifications of one situation as rows of a form.
+private struct NotificationRows: View {
+    @Bindable var monitor: TrainMonitor
+    let situation: Situation
+    @Environment(\.strings) private var strings
+    @AppStorage("wifiAlerts") private var wifiAlerts = false
+    /// What the Wi-Fi forecast comes from.
+    @AppStorage("learnSpeeds") private var learnSpeeds = true
+
+    var body: some View {
+        @Bindable var journey = monitor.journey
+        switch situation {
+        case .waiting:
+            LabeledContent(strings.departureReminders) { reminders(\.departureReminders) }.help(strings.departureRemindersHint)
+        case .onBoard:
+            LabeledContent(strings.arrivalReminders) { reminders(\.arrivalReminders) }
+            Picker(strings.delayThreshold, selection: $journey.notificationSettings.delayThreshold) {
+                ForEach(NotificationSettings.thresholdChoices, id: \.self) { Text(strings.minutesBefore($0)).tag($0) }
             }
-        )
+            Toggle(strings.trackChanges, isOn: $journey.notificationSettings.trackChanges)
+            Toggle(strings.wifiAlerts, isOn: $wifiAlerts).help(strings.wifiAlertsHint).disabled(!learnSpeeds)
+            Toggle(strings.passengerRightsHint, isOn: $journey.notificationSettings.passengerRights)
+        case .transfer:
+            Toggle(strings.connectionAlerts, isOn: $journey.notificationSettings.connectionAlerts)
+        case .planning, .pickUp:
+            EmptyView()
+        }
+    }
+
+    /// One button for each number of minutes; any of them can be on.
+    private func reminders(_ reminders: WritableKeyPath<NotificationSettings, Set<Int>>) -> some View {
+        HStack(spacing: 5) {
+            ForEach(NotificationSettings.reminderChoices, id: \.self) { minutes in
+                Toggle(isOn: Binding(
+                    get: { monitor.journey.notificationSettings[keyPath: reminders].contains(minutes) },
+                    set: { on in
+                        if on { monitor.journey.notificationSettings[keyPath: reminders].insert(minutes) }
+                        else { monitor.journey.notificationSettings[keyPath: reminders].remove(minutes) }
+                    }
+                )) { Text(verbatim: "\(minutes)").monospacedDigit().frame(minWidth: 18) }
+                    .toggleStyle(.button)
+                    .accessibilityLabel(strings.minutesBefore(minutes))
+            }
+            Text(strings.minutesShort).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -491,6 +303,23 @@ struct DebugSettings: View {
 
     var body: some View {
         SettingsPane {
+            Section {
+                Toggle(strings.demoMode, isOn: $monitor.demoMode)
+                Picker(strings.demoSituation, selection: Binding(get: { monitor.stagedSituation }, set: { situation in demo { monitor.demoStage(situation) } })) {
+                    Text(strings.automatic).tag(Situation?.none)
+                    ForEach([Situation.waiting, .onBoard, .transfer, .pickUp], id: \.self) { Text(strings.name(of: $0)).tag(Optional($0)) }
+                }
+                HStack {
+                    Button(strings.planDemoJourney) { demo(monitor.demoPlanJourney) }
+                    Spacer()
+                    Button(strings.resetDemo) { monitor.demoResetScenario() }
+                }
+                HStack {
+                    Button(strings.addDelay) { demo(monitor.demoAddDelay) }
+                    Button(strings.changeTrack) { demo(monitor.demoChangeTrack) }
+                    Button(strings.skipAhead) { demo(monitor.demoSkipAhead) }
+                }
+            }
             Section(strings.state) {
                 LabeledContent(strings.source, value: monitor.status?.provider ?? strings.none)
                 LabeledContent(strings.lastUpdate, value: monitor.lastUpdate?.formatted(date: .omitted, time: .standard) ?? "–")
@@ -515,25 +344,7 @@ struct DebugSettings: View {
                 }
             }
             Section {
-                Toggle(strings.demoMode, isOn: $monitor.demoMode)
-                HStack {
-                    Button(strings.planDemoJourney) { demo(monitor.demoPlanJourney) }
-                    Spacer()
-                    Button(strings.resetDemo) { monitor.demoResetScenario() }
-                }
-                HStack {
-                    Button(strings.addDelay) { demo(monitor.demoAddDelay) }
-                    Button(strings.changeTrack) { demo(monitor.demoChangeTrack) }
-                    Button(strings.skipAhead) { demo(monitor.demoSkipAhead) }
-                }
-            } header: {
-                Text(strings.demoScenario)
-            }
-            Section {
-                Toggle(isOn: $recordPortals) {
-                    Text(strings.recordPortals)
-                    Text(strings.recordPortalsHint)
-                }
+                Toggle(strings.recordPortals, isOn: $recordPortals).help(strings.recordPortalsHint)
                 Button(strings.showRecordings) { PortalRecorder.showInFinder() }
             }
             Section {
@@ -576,10 +387,9 @@ struct PermissionNotice: View {
         case .notAsked, .denied:
             let denied = monitor.notificationPermission == .denied
             HStack(spacing: 8) {
-                Image(systemName: "bell.slash.fill").foregroundStyle(.orange)
-                Text(denied ? strings.notificationsOff : strings.notificationsNotAsked)
-                    .font(compact ? .caption : .callout)
-                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "bell.slash").foregroundStyle(.secondary)
+                Text(strings.notificationsOff)
+                    .font(.callout)
                 Spacer(minLength: 4)
                 Button(denied ? strings.openSystemSettings : strings.allow) { monitor.requestNotificationPermission() }
                     .controlSize(compact ? .small : .regular)

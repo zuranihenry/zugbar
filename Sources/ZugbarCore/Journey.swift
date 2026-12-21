@@ -107,6 +107,9 @@ public struct Connection: Codable, Sendable, Equatable {
     public var portalStationID: String?
     /// The user's coach on this train; it moves to the plan for the train once they've changed.
     public var seat: Seat?
+    /// False when the source has only the timetable for this train, so its departure isn't known to be on time.
+    /// Nil when it doesn't say, and on plans saved by older versions.
+    public var live: Bool?
 
     public init(
         tripID: String, name: String, headsign: String?, station: String,
@@ -364,7 +367,7 @@ extension TransitousClient {
     /// every change must leave at least, 0 for what the timetable allows.
     public func routes(
         from station: Station, to target: Station, after arrival: Date, regional: Bool,
-        changes: Int = TransitousClient.maxTransfers, minTransfer: Int = 0
+        changes: Int = TransitousClient.maxTransfers, minTransfer: Int = 0, arriveBy: Bool = false
     ) async throws -> [[Connection]] {
         var modes = ["HIGHSPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL"]
         if regional { modes += ["REGIONAL_FAST_RAIL", "REGIONAL_RAIL", "SUBURBAN"] }
@@ -381,6 +384,7 @@ extension TransitousClient {
             URLQueryItem(name: "detailedLegs", value: "false"),
             URLQueryItem(name: "detailedTransfers", value: "false"),
         ]
+        if arriveBy { query.append(URLQueryItem(name: "arriveBy", value: "true")) }
         if minTransfer > 0 { query.append(URLQueryItem(name: "minTransferTime", value: String(minTransfer))) }
         url.appendQuery(query)
         return try Self.parseRoutes(await loader(url), station: station.name)
@@ -400,6 +404,7 @@ extension TransitousClient {
             let displayName: String?
             let headsign: String?
             let cancelled: Bool?
+            let realTime: Bool?
             let from: Transitous.Place
             let to: Transitous.Place
         }
@@ -424,6 +429,7 @@ extension TransitousClient {
                     finalArrival: leg.to.arrival ?? leg.to.scheduledArrival
                 )
                 connection.scheduledFinalArrival = leg.to.scheduledArrival
+                connection.live = leg.realTime
                 return connection
             }
         }
@@ -448,6 +454,7 @@ extension TransitousClient {
         updated.expectedDeparture = stop.expectedDeparture
         updated.track = stop.track ?? connection.track
         updated.cancelled = stop.cancelled
+        updated.live = status.hasLiveData ?? connection.live
         return updated
     }
 }

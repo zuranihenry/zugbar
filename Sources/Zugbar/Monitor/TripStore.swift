@@ -29,6 +29,9 @@ final class TripStore {
         (try? JSONDecoder().decode(TripLog.self, from: Data(contentsOf: file))) ?? TripLog()
     }
 
+    /// Made up for pictures.
+    func show(_ trip: Trip) { live = trip }
+
     func record(_ status: TrainStatus) {
         let now = Date()
         // After a restart in the middle of a ride, the trip logged so far goes on instead of a new one starting.
