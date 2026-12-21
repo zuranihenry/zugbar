@@ -10,9 +10,41 @@ public struct LiveTrain: Sendable, Equatable, Identifiable {
     /// Average km/h between the two stops; an estimate, not live speed.
     public let averageSpeed: Int
     public let delayMinutes: Int
+    /// The stretch between the two stops, about a kilometer exact, and when it's on it: for a place on the map.
+    public var stretch: Route?
+    public var departure: Date?
+    public var arrival: Date?
+    /// The two stops are too close together for the average speed to say anything.
+    public var isShortHop = false
+
+    public init(tripID: String, name: String, from: String, to: String, averageSpeed: Int, delayMinutes: Int, stretch: Route? = nil,
+                departure: Date? = nil, arrival: Date? = nil, isShortHop: Bool = false) {
+        self.tripID = tripID
+        self.name = name
+        self.from = from
+        self.to = to
+        self.averageSpeed = averageSpeed
+        self.delayMinutes = delayMinutes
+        self.stretch = stretch
+        self.departure = departure
+        self.arrival = arrival
+        self.isShortHop = isShortHop
+    }
+
+    /// About where it is, by the times: they don't know how fast it goes on the way.
+    public func position(at now: Date) -> Coordinate? {
+        guard let stretch, let progress = progress(at: now) else { return nil }
+        return stretch.coordinate(at: stretch.length * progress)
+    }
+
+    /// 0 at the last stop, 1 at the next.
+    public func progress(at now: Date) -> Double? {
+        guard let departure, let arrival, arrival > departure else { return nil }
+        return min(max(now.timeIntervalSince(departure) / arrival.timeIntervalSince(departure), 0), 1)
+    }
 
     public static func fastest(_ trains: [LiveTrain], count: Int = 2) -> [LiveTrain] {
-        Array(trains.sorted { $0.averageSpeed > $1.averageSpeed }.prefix(count))
+        Array(trains.filter { !$0.isShortHop }.sorted { $0.averageSpeed > $1.averageSpeed }.prefix(count))
     }
 
     public static func mostDelayed(_ trains: [LiveTrain], count: Int = 2) -> [LiveTrain] {
@@ -37,10 +69,13 @@ extension TransitousClient {
             URLQueryItem(name: "max", value: "56,20"),
             URLQueryItem(name: "startTime", value: now.formatted(.iso8601)),
             URLQueryItem(name: "endTime", value: now.addingTimeInterval(60).formatted(.iso8601)),
-            URLQueryItem(name: "precision", value: "0"),
+            URLQueryItem(name: "precision", value: String(Self.livePrecision)),
         ])
         return try Self.parseLiveTrains(await loader(url))
     }
+
+    /// Decimals of a degree in the lines: enough to put a train on a map of the country.
+    private static let livePrecision = 2
 
     static func parseLiveTrains(_ data: Data) throws -> [LiveTrain] {
         let segments = try JSONDecoder.portal.decode([Segment].self, from: data)
@@ -48,24 +83,30 @@ extension TransitousClient {
         return segments.compactMap { segment in
             guard ["HIGHSPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL"].contains(segment.mode),
                   let trip = segment.trips.first, let name = trip.displayName, seen.insert(trip.tripId).inserted,
-                  let departure = segment.departure, let arrival = segment.arrival
+                  let departure = segment.departure, let arrival = segment.arrival,
+                  // Some trains are in the data of two operators, as two trips.
+                  seen.insert("\(name)|\(segment.to.name)|\(arrival.timeIntervalSince1970)").inserted
             else { return nil }
 
             // The API's `distance` covers the whole trip, so estimate the hop from coordinates
-            // plus 10% for curves. Short hops are too noisy to be meaningful.
+            // plus 10% for curves. Short hops are too noisy to be meaningful; they only count for the map.
             let duration = arrival.timeIntervalSince(departure)
             let kilometers = segment.from.distance(to: segment.to) * 1.1
-            guard duration >= 8 * 60, kilometers >= 30 else { return nil }
+            guard duration > 0 else { return nil }
             let speed = Int((kilometers / (duration / 3600)).rounded())
-            guard speed <= 350 else { return nil }
+            let isShortHop = duration < 8 * 60 || kilometers < 30
+            guard isShortHop || speed <= 350 else { return nil }
 
+            let line = segment.polyline.map { Route.decode($0, precision: livePrecision) } ?? []
             return LiveTrain(
                 tripID: trip.tripId,
                 name: name,
                 from: StationName.tidy(segment.from.name),
                 to: StationName.tidy(segment.to.name),
-                averageSpeed: speed,
-                delayMinutes: segment.scheduledArrival.map { minutes(from: $0, to: arrival) } ?? 0
+                averageSpeed: min(max(speed, 1), 350),
+                delayMinutes: segment.scheduledArrival.map { minutes(from: $0, to: arrival) } ?? 0,
+                stretch: Route(points: line.count > 1 ? line : [segment.from.coordinate, segment.to.coordinate]),
+                departure: departure, arrival: arrival, isShortHop: isShortHop
             )
         }
     }
@@ -74,9 +115,10 @@ extension TransitousClient {
     /// The live times can lag the real train by minutes, so the time only ranks trains that fit the line.
     /// `excluding` holds trips already found not to be it on this ride.
     public func train(at fix: Icomera.Fix, heading: Double, excluding: Set<String> = [], now: Date = Date()) async throws -> NearbyTrain? {
-        let (latitude, longitude) = (fix.coordinate.latitude, fix.coordinate.longitude)
+        // Rounded to about a kilometer: the middle of the box would be exactly where the user is.
+        let latitude = (fix.coordinate.latitude * 100).rounded() / 100, longitude = (fix.coordinate.longitude * 100).rounded() / 100
         var url = Transitous.base.appending(path: "v6/map/trips")
-        // Trips crossing a ~1.7 km box; in a city a larger one means megabytes of buses.
+        // Trips crossing a ~3 km box; in a city a larger one means megabytes of buses.
         url.appendQuery([
             URLQueryItem(name: "zoom", value: "14"),
             URLQueryItem(name: "min", value: "\(latitude - 0.015),\(longitude - 0.025)"),
@@ -129,7 +171,7 @@ extension TransitousClient {
 
     struct Segment: Decodable {
         let mode: String
-        /// Encoded with the requested precision; only asked for when matching GPS.
+        /// Encoded with the requested precision.
         var polyline: String?
         let trips: [Transitous.TripRef]
         let from: Point
@@ -144,8 +186,8 @@ extension TransitousClient {
         let lat: Double
         let lon: Double
 
-        func distance(to other: Point) -> Double {
-            Coordinate(latitude: lat, longitude: lon).distance(to: Coordinate(latitude: other.lat, longitude: other.lon))
-        }
+        var coordinate: Coordinate { Coordinate(latitude: lat, longitude: lon) }
+
+        func distance(to other: Point) -> Double { coordinate.distance(to: other.coordinate) }
     }
 }

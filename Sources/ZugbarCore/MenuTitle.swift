@@ -34,6 +34,7 @@ public struct MenuTitleOptions: Sendable, Equatable {
 
 public enum MenuTitle {
     /// e.g. "🔥 248 km/h · → Augsburg Hbf 6:42", or "≈ 180 km/h · …" from `estimatedSpeed` when there's no live speed.
+    /// "→ Augsburg Hbf ≈ 17′" from `arrival`, the estimate for the next stop, when the reported time doesn't fit.
     public static func make(
         status: TrainStatus,
         displaySpeed: Int?,
@@ -42,6 +43,7 @@ public enum MenuTitle {
         options: MenuTitleOptions,
         nowLabel: String = "now",
         estimatedSpeed: Int? = nil,
+        arrival estimate: ArrivalEstimate? = nil,
         waitingAt boarding: Stop? = nil,
         trackLabel: (String) -> String = { "Pl. \($0)" },
         cancelledLabel: String = "cancelled"
@@ -76,8 +78,12 @@ public enum MenuTitle {
 
         if options.showStation, let stop = status.nextStop {
             let name = shorten(stop.name, style: options.stationStyle)
-            if stop.isCurrent(at: now) {
+            let estimate = estimate.flatMap { $0.stopID == stop.id ? $0 : nil }
+            if stop.isCurrent(at: now), estimate == nil {
                 parts.append("● \(name)")
+            } else if options.showCountdown, let estimate, let reported = stop.arrival, estimate.verdict(on: reported) != .fits {
+                // Whole minutes: it isn't good to the second.
+                parts.append("→ \(name) ≈ \(minutesLeft(to: estimate.arrival, from: now, nowLabel: nowLabel))")
             } else if options.showCountdown, let arrival = stop.arrival {
                 let time = options.minutesOnly
                     ? minutesLeft(to: arrival, from: now, nowLabel: nowLabel)

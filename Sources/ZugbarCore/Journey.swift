@@ -367,7 +367,7 @@ extension TransitousClient {
     /// every change must leave at least, 0 for what the timetable allows.
     public func routes(
         from station: Station, to target: Station, after arrival: Date, regional: Bool,
-        changes: Int = TransitousClient.maxTransfers, minTransfer: Int = 0
+        changes: Int = TransitousClient.maxTransfers, minTransfer: Int = 0, arriveBy: Bool = false
     ) async throws -> [[Connection]] {
         var modes = ["HIGHSPEED_RAIL", "LONG_DISTANCE", "NIGHT_RAIL"]
         if regional { modes += ["REGIONAL_FAST_RAIL", "REGIONAL_RAIL", "SUBURBAN"] }
@@ -384,6 +384,7 @@ extension TransitousClient {
             URLQueryItem(name: "detailedLegs", value: "false"),
             URLQueryItem(name: "detailedTransfers", value: "false"),
         ]
+        if arriveBy { query.append(URLQueryItem(name: "arriveBy", value: "true")) }
         if minTransfer > 0 { query.append(URLQueryItem(name: "minTransferTime", value: String(minTransfer))) }
         url.appendQuery(query)
         return try Self.parseRoutes(await loader(url), station: station.name)

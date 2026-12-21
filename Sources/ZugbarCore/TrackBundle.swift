@@ -76,6 +76,16 @@ public struct TrackBundle: Sendable {
         TrackLimit.limit(at: point, among: Set(GridCell(point).neighbors.flatMap { grid[$0] ?? [] }).map { tracks[$0] })
     }
 
+    /// The tracks passing through the cells between two corners.
+    func tracks(south: Double, west: Double, north: Double, east: Double) -> [TrackLimit] {
+        let corners = (GridCell(Coordinate(latitude: south, longitude: west)), GridCell(Coordinate(latitude: north, longitude: east)))
+        var found = Set<Int>()
+        for lat in corners.0.lat...corners.1.lat {
+            for lon in corners.0.lon...corners.1.lon { found.formUnion(grid[GridCell(lat: lat, lon: lon)] ?? []) }
+        }
+        return found.sorted().map { tracks[$0] }
+    }
+
     /// The bundled tracks along `points`, or `nil` when the bundle doesn't cover the section: nearly every point
     /// (checked about every 500 m) must have a bundled track within 60 m, else a branch line is missing and
     /// Overpass knows better.

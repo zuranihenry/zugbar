@@ -36,6 +36,12 @@ public actor Transitous: TrainProvider {
     /// whole app: every new lookup, Reload or network change would otherwise search again.
     static let found = FoundTrips()
     static let routes = TripRoutes()
+    static let live = LiveAnswers()
+
+    /// Notes that `name` runs as `tripID`, so looking it up by name needs no search.
+    public static func remember(_ name: String, tripID: String, until: Date) async {
+        await found.store(name, tripID: tripID, until: until)
+    }
 
     public func fetch() async throws -> TrainStatus {
         let now = Date()
@@ -65,6 +71,13 @@ public actor Transitous: TrainProvider {
         }
         var status = try Self.parse(trip: data, now: now)
         if shape { await Self.routes.store(status.route, for: tripID) } else { status.route = await Self.routes.lookup(tripID) ?? nil }
+        if status.hasLiveData == true {
+            await Self.live.store(data, for: tripID, at: now)
+        } else if let last = await Self.live.lookup(tripID, at: now), let bridged = try? Self.parse(trip: last, now: now) {
+            let route = status.route
+            status = bridged
+            status.route = route
+        }
         status.stops = await withCityNames(status.stops)
         // A train cut short may end at one of those stops.
         if let end = Self.cutShortEnd(of: status.stops) { status.destination = end }
