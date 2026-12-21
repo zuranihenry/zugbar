@@ -185,22 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func renderLabel() {
         guard let button = statusItem.button else { return }
         let strings = Strings(AppLanguage(rawValue: UserDefaults.standard.string(forKey: "language") ?? "") ?? .system)
-        guard let status = monitor.status else { return clearLabel(button, icon: "tram") }
-        let situation = monitor.situation, speed = monitor.shownSpeed
-        let source = MenuText.Source(
-            status: status, plan: monitor.journey.plan, now: monitor.now, boarding: monitor.boardingStop,
-            speed: monitor.displaySpeed, isTopSpeed: monitor.isTopSpeed, estimatedSpeed: speed?.estimated == nil ? nil : speed?.value,
-            arrivals: monitor.arrivals,
-            words: MenuText.Words(now: strings.now, cancelled: strings.cancelled, track: { strings.shortTrack($0) })
-        )
-        let text = MenuText.fitted(source, in: situation, layout: monitor.panel.configuration.menu(in: situation), width: MenuTitle.width)
+        guard let text = MenuTitle.text(monitor, strings) else { return clearLabel(button, icon: "tram") }
         guard !text.parts.isEmpty else { return clearLabel(button, icon: "tram.fill") }
-        let icon = switch text.mark {
-        case .topSpeed: "gauge.with.dots.needle.100percent"
-        case .waiting: Situation.waiting.icon
-        case .transfer: Situation.transfer.icon
-        case nil: ""
-        }
+        let icon = MenuTitle.icon(text)
         button.image = icon.isEmpty ? nil : NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         button.imagePosition = .imageLeading
         button.attributedTitle = NSAttributedString(string: (icon.isEmpty ? "" : " ") + text.text, attributes: [.font: MenuTitle.font])
@@ -266,6 +253,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension MenuTitle {
     /// The menu bar's font, which the settings preview measures with too.
     @MainActor static var font: NSFont { .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) }
+
+    /// What the menu bar says about the train; nil without one.
+    @MainActor static func text(_ monitor: TrainMonitor, _ strings: Strings) -> MenuText? {
+        guard let status = monitor.status else { return nil }
+        let situation = monitor.situation, speed = monitor.shownSpeed
+        let source = MenuText.Source(
+            status: status, plan: monitor.journey.plan, now: monitor.now, boarding: monitor.boardingStop,
+            speed: monitor.displaySpeed, isTopSpeed: monitor.isTopSpeed, estimatedSpeed: speed?.estimated == nil ? nil : speed?.value,
+            arrivals: monitor.arrivals,
+            words: MenuText.Words(now: strings.now, cancelled: strings.cancelled, track: { strings.shortTrack($0) })
+        )
+        return MenuText.fitted(source, in: situation, layout: monitor.panel.configuration.menu(in: situation), width: width)
+    }
+
+    /// The symbol in front of it, if there's one.
+    static func icon(_ text: MenuText) -> String {
+        switch text.mark {
+        case .topSpeed: "gauge.with.dots.needle.100percent"
+        case .waiting: Situation.waiting.icon
+        case .transfer: Situation.transfer.icon
+        case nil: ""
+        }
+    }
 
     @MainActor static func width(_ title: String) -> Double {
         NSAttributedString(string: title, attributes: [.font: font]).size().width

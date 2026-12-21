@@ -3,8 +3,8 @@ import SwiftUI
 import ZugbarCore
 
 /// `Zugbar --screenshots <dir>` renders the README's pictures with demo data (kept as WebP in docs/screenshots: `cwebp -q 90`,
-/// panels 680 pixels wide, windows 1520), `--design-screenshots <dir>` every state of the panel, the window and the
-/// settings, to look over.
+/// the window 1512 pixels wide), `--design-screenshots <dir>` every state of the panel, the window and the settings, to
+/// look over.
 ///
 /// Real windows, out of sight, photographed as the system draws them: Liquid Glass and maps don't show in a view
 /// that's drawn into a picture.
@@ -12,8 +12,8 @@ import ZugbarCore
 enum Screenshots {
     // MARK: What's shown
 
-    /// A fixed afternoon, so the timetable reads naturally.
-    private static let now = try! Date("2026-06-12T16:56:00Z", strategy: .iso8601)
+    /// A fixed afternoon, so the timetable reads naturally: 18 minutes for the 85 km that are left.
+    private static let now = try! Date("2026-06-12T16:47:00Z", strategy: .iso8601)
 
     private static let ice: TrainStatus = {
         var ice = try! ICEPortal.parse(status: DemoProvider.resource("demo_db_status"), trip: DemoProvider.resource("demo_db_trip"), now: now)
@@ -153,15 +153,38 @@ enum Screenshots {
 
     static func render(to directory: URL) {
         prepare(directory)
+        // Whole minutes: "18:00" could be taken for a time of day.
+        var panel = PanelConfiguration()
+        for situation in [Situation.waiting, .onBoard] {
+            var menu = MenuLayout.standard(in: situation)
+            menu.minutesOnly = true
+            panel.set(menu, in: situation)
+        }
         for dark in [false, true] {
             let look = Look(directory: directory, language: .english, isDark: dark), suffix = dark ? "-dark" : ""
-            popover(monitor(.onBoard), "panel-ice" + suffix, look)
-            popover(planning(routes: true), "panel-plan" + suffix, look)
-            popover(monitor(.waiting), "panel-waiting" + suffix, look)
-            window(monitor(.onBoard), .train, "window" + suffix, look)
-            window(monitor(.onBoard), .trips, "trips" + suffix, look, trips: DemoTrips.log)
+            window(monitor(.onBoard), .train, "window" + suffix, look, size: NSSize(width: 780, height: 520))
+            for situation in [Situation.waiting, .onBoard, .transfer] {
+                shoot(MenuBarText(monitor: monitor(situation, panel: panel)), size: NSSize(width: 330, height: 40), "menu-\(situation)" + suffix, look, isBare: true)
+            }
         }
         exit(0)
+    }
+
+    /// The menu bar's text as macOS draws it, without the menu bar.
+    private struct MenuBarText: View {
+        let monitor: TrainMonitor
+        @Environment(\.strings) private var strings
+
+        var body: some View {
+            if let text = MenuTitle.text(monitor, strings) {
+                let icon = MenuTitle.icon(text)
+                HStack(spacing: 5) {
+                    if !icon.isEmpty { Image(systemName: icon) }
+                    Text(text.text).font(Font(MenuTitle.font))
+                }
+                .fixedSize()
+            }
+        }
     }
 
     /// `only`: the names to render, by their beginning; all without one.
@@ -274,12 +297,17 @@ enum Screenshots {
         anchor.orderOut(nil)
     }
 
-    private static func shoot(_ content: some View, size: NSSize, _ name: String, _ look: Look) {
+    private static func shoot(_ content: some View, size: NSSize, _ name: String, _ look: Look, isBare: Bool = false) {
         let hosting = NSHostingController(rootView: styled(content, look))
         hosting.sizingOptions = []
         hosting.sceneBridgingOptions = .toolbars
         let window = OffscreenWindow(contentViewController: hosting)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.styleMask = isBare ? .borderless : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        if isBare {
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+        }
         window.toolbarStyle = .unified
         window.titlebarAppearsTransparent = true
         window.titleVisibility = content is SettingsRoot ? .visible : .hidden
