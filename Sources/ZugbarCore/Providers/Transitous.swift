@@ -195,11 +195,16 @@ public actor Transitous: TrainProvider {
         let ambiguous: Bool
     }
 
+    /// Whether a bare number may stand for a train of that name: abroad others run under the same numbers.
+    static func isLongDistance(_ name: String) -> Bool {
+        let name = normalize(name)
+        return ["ICE", "IC", "EC", "ECE", "RJ", "RJX", "NJ", "EN", "TGV", "FLX"].contains { name.hasPrefix($0) }
+    }
+
     static func matchTrip(in data: Data, query: String) throws -> TripMatch? {
         let segments = try JSONDecoder().decode([MapSegment].self, from: data)
         let wanted = normalize(query)
         let numberOnly = wanted.allSatisfy(\.isNumber)
-        let longDistance = ["ICE", "IC", "EC", "ECE", "RJ", "RJX", "NJ", "EN", "TGV", "FLX"]
 
         let candidates = segments
             .filter { $0.mode != "AIRPLANE" && $0.mode != "BUS" && $0.mode != "COACH" }
@@ -209,7 +214,7 @@ public actor Transitous: TrainProvider {
                 return numberOnly ? name.drop(while: \.isLetter) == wanted : name == wanted
             }
         // Two feeds can list the same train; the copy with live data is the one worth following.
-        let isLongDistance = { (trip: TripRef) in longDistance.contains { normalize(trip.displayName ?? "").hasPrefix($0) } }
+        let isLongDistance = { (trip: TripRef) in Self.isLongDistance(trip.displayName ?? "") }
         let ranked = candidates.enumerated().sorted { a, b in
             let rank = { (c: (trip: TripRef, realTime: Bool)) in (isLongDistance(c.trip) ? 0 : 2) + (c.realTime ? 0 : 1) }
             return (rank(a.element), a.offset) < (rank(b.element), b.offset)
