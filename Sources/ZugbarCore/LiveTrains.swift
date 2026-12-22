@@ -50,6 +50,18 @@ public struct LiveTrain: Sendable, Equatable, Identifiable {
     public static func mostDelayed(_ trains: [LiveTrain], count: Int = 2) -> [LiveTrain] {
         Array(trains.filter { $0.delayMinutes > 0 }.sorted { $0.delayMinutes > $1.delayMinutes }.prefix(count))
     }
+
+    /// The one a typed name means, "ICE 123", "ice123" or "123". Nil when it could be several.
+    public static func named(_ name: String, in trains: [LiveTrain]) -> LiveTrain? {
+        let wanted = Transitous.normalize(name)
+        guard !wanted.isEmpty else { return nil }
+        let isNumber = wanted.allSatisfy(\.isNumber)
+        let matches: [LiveTrain] = trains.filter { train in
+            let known = Transitous.normalize(train.name)
+            return isNumber ? known.drop(while: \.isLetter) == wanted[...] : known == wanted
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
 }
 
 /// A train running close to a GPS fix.

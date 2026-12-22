@@ -81,6 +81,12 @@ final class StationSearch {
         }
     }
 
+    /// The train a typed name means, where the list is recent enough for it to still run.
+    func liveTrain(named name: String) -> LiveTrain? {
+        guard let loaded = liveTrainsLoaded, Date().timeIntervalSince(loaded) < 60 * 60 else { return nil }
+        return LiveTrain.named(name, in: liveTrains)
+    }
+
     func choose(_ station: TransitousClient.Station, line: String? = nil) {
         searchTask?.cancel()
         selectedStation = station

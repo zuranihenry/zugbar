@@ -406,6 +406,8 @@ final class TrainMonitor {
         let name = trainDraft.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return manualTarget = nil }
         history.record(.train(name))
+        // Looked for by its name, a map of all trains would be loaded for it.
+        if let known = picker.liveTrain(named: name) { return follow(known) }
         manualTarget = .name(name)
     }
 

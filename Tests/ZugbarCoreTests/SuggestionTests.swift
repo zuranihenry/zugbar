@@ -3,6 +3,20 @@ import Testing
 @testable import ZugbarCore
 
 struct LiveTrainTests {
+    /// A typed train that's in the list is followed by its trip, without another search.
+    @Test func findsATypedTrainAmongThem() {
+        let trains = ["ICE 91", "RE 91", "ICE 910", "RB 17", "RB 17"].enumerated().map { index, name in
+            LiveTrain(tripID: "\(index)", name: name, from: "A", to: "B", averageSpeed: 100, delayMinutes: 0)
+        }
+        #expect(LiveTrain.named("ice91", in: trains)?.tripID == "0")
+        #expect(LiveTrain.named("910", in: trains)?.tripID == "2")
+        #expect(LiveTrain.named("ICE 9", in: trains) == nil)
+        // Could be several.
+        #expect(LiveTrain.named("91", in: trains) == nil)
+        #expect(LiveTrain.named("RB 17", in: trains) == nil)
+        #expect(LiveTrain.named(" ", in: trains) == nil)
+    }
+
     @Test func parsesLongDistanceOnly() throws {
         let trains = try TransitousClient.parseLiveTrains(fixture("transitous_live"))
         #expect(!trains.isEmpty)
