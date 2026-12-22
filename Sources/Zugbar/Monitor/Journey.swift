@@ -7,7 +7,7 @@ import ZugbarCore
 @MainActor
 @Observable
 final class Journey {
-    var plan: JourneyPlan? = Journey.load(JourneyPlan.self, key: "journeyPlan") {
+    var plan: JourneyPlan? = Journey.savedPlan() {
         didSet { if savesPlan { savePlan() } }
     }
     var notificationSettings = Journey.load(NotificationSettings.self, key: "notificationSettings") ?? NotificationSettings() {
@@ -184,6 +184,11 @@ final class Journey {
 
     func clear() { plan = nil }
 
+    private static func savedPlan() -> JourneyPlan? {
+        guard let plan = load(JourneyPlan.self, key: "journeyPlan"), !plan.isOver(at: Date()) else { return nil }
+        return plan
+    }
+
     private func savePlan() { UserDefaults.standard.set(try? JSONEncoder().encode(plan), forKey: "journeyPlan") }
 
     var planAside: JourneyPlan? { aside?.plan }
@@ -235,8 +240,9 @@ final class Journey {
         // A portal briefly reporting no train name shouldn't throw away the plan, nor should
         // another spelling of the same train ("ICE1356", "ICE 1356").
         guard let plan, let name = newStatus.trainName else { return }
-        if !TrainName.same(plan.trainName, name) {
+        if !TrainName.same(plan.trainName, name) || plan.isOver(at: now()) {
             self.plan = nil
+            lastSnapshot = nil
         } else {
             var updated = plan.resolved(in: newStatus)
             // Shown until now may have been another train, e.g. the one across the platform.

@@ -7,6 +7,13 @@ public enum Handover {
     public enum Target: Equatable, Sendable {
         case name(String)
         case trip(id: String, label: String)
+
+        /// A train chosen by its name is meant for that day: by the next one, it's not the one that was meant.
+        /// A trip runs only once. `chosen` is nil from before that was kept.
+        public func isOver(chosen: Date?, now: Date) -> Bool {
+            guard case .name = self, let chosen else { return false }
+            return now.timeIntervalSince(chosen) > 18 * 60 * 60
+        }
     }
 
     /// Whether the followed train has reached the plan's destination, so the connection is next.

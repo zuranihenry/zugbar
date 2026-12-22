@@ -239,6 +239,42 @@ struct HandoverTests {
         #expect(!Handover.hasReached(plan: nil, status: run(arrivingAtB: minutes(-20)), now: now, grace: 15 * 60))
     }
 
+    /// The next train of that name, or tomorrow's, isn't the one a plan or a typed name was meant for.
+    @Test func whatBelongsToARideGoesWithIt() {
+        func hours(_ value: Double) -> Date { minutes(value * 60) }
+        var ridden = plan
+        ridden.updated = hours(-1)
+        ridden.plannedArrival = minutes(-10)
+        ridden.boarded = now
+        // The connection gets in at an hour past.
+        #expect(!ridden.isOver(at: hours(5)))
+        #expect(!ridden.isOver(at: hours(7)))
+        #expect(ridden.isOver(at: hours(8)))
+        // Planned ahead for the day after.
+        var ahead = ridden
+        ahead.plannedArrival = hours(30)
+        #expect(!ahead.isOver(at: hours(20)))
+        // Set again while the train is hours late.
+        ridden.updated = hours(7)
+        #expect(!ridden.isOver(at: hours(8)))
+        // With no end known, it goes by when it was set.
+        var seated = JourneyPlan(trainName: "ICE 1356")
+        seated.seat = Seat(coach: "7")
+        #expect(!seated.isOver(at: hours(48)))
+        seated.updated = now
+        #expect(!seated.isOver(at: hours(17)))
+        #expect(seated.isOver(at: hours(19)))
+    }
+
+    @Test func aTrainChosenByNameIsMeantForThatDay() {
+        let name = Handover.Target.name("ICE 1356"), trip = Handover.Target.trip(id: "t", label: "ICE 1356")
+        #expect(!name.isOver(chosen: now, now: minutes(14 * 60)))
+        #expect(name.isOver(chosen: now, now: minutes(23 * 60)))
+        #expect(!trip.isOver(chosen: now, now: minutes(23 * 60)))
+        // From before the time was kept.
+        #expect(!name.isOver(chosen: nil, now: now))
+    }
+
     @Test func planFollowsTheTrainFromItsPortalToTransitous() {
         let portal = TrainStatus(provider: "DB", trainName: "ICE 1356", stops: [
             Stop(id: "8001844_00", name: "Erlangen"),

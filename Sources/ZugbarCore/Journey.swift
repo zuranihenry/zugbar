@@ -62,6 +62,15 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
         return boardingStopID != nil || connection != nil || boarded.map { now.timeIntervalSince($0) < 12 * 60 * 60 } == true
     }
 
+    /// Whether it's of a ride long over: the same train runs again another day, and nothing of this one is meant for it.
+    public func isOver(at now: Date) -> Bool {
+        if isRecent(at: now) { return false }
+        if let end = [route.last?.finalArrival, plannedArrival, boarded].compactMap({ $0 }).max() {
+            return now.timeIntervalSince(end) > 6 * 60 * 60
+        }
+        return updated.map { now.timeIntervalSince($0) > 18 * 60 * 60 } ?? false
+    }
+
     /// Set within the last six hours, so it's about the trip the user is on now.
     public func isRecent(at now: Date) -> Bool {
         updated.map { now.timeIntervalSince($0) < 6 * 60 * 60 } ?? false

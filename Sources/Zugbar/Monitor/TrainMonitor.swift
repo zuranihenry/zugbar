@@ -25,6 +25,11 @@ final class TrainMonitor {
             case .trip(let id, let label): self = .trip(id: id, label: label)
             }
         }
+
+        func isOver(chosen: Date?) -> Bool {
+            guard case .name(let name) = self else { return false }
+            return Handover.Target.name(name).isOver(chosen: chosen, now: Date())
+        }
     }
 
     enum LookupMessage: Equatable {
@@ -124,6 +129,7 @@ final class TrainMonitor {
     }
     @ObservationIgnored private var restartsOnTargetChange = true
     @ObservationIgnored private var savesTarget = true
+    @ObservationIgnored private var targetChosen = UserDefaults.standard.object(forKey: "manualTargetChosen") as? Date
     /// What was followed, while the portal of another train answers; its plan is put aside in `journey`. What's saved
     /// stays as it is.
     @ObservationIgnored private var aside: (target: ManualTarget?, onBoardTrain: (name: String, until: Date)?)?
@@ -628,6 +634,9 @@ final class TrainMonitor {
                           search.tripID == journey.plan?.connection?.tripID, Date().timeIntervalSince(search.at) > 120 {
                     // The search for the next train failed without network, e.g. right after waking: again.
                     followConnection()
+                } else if status == nil, manualTarget?.isOver(chosen: targetChosen) == true {
+                    quietlySetTarget(nil)
+                    lookupMessage = nil
                 } else if let manualTarget {
                     await lookUp(manualTarget)
                 } else if let train = fallbackTrain {
@@ -725,7 +734,9 @@ final class TrainMonitor {
         otherTrain.tookBack()
         onBoardTrain = aside.onBoardTrain
         journey.takeBack()
+        savesTarget = false
         quietlySetTarget(aside.target)
+        savesTarget = true
     }
 
     /// The other train is gone without the user having ridden it, unless they planned to.
@@ -736,7 +747,9 @@ final class TrainMonitor {
     }
 
     private func saveTarget() {
+        targetChosen = manualTarget == nil ? nil : Date()
         UserDefaults.standard.set(try? JSONEncoder().encode(manualTarget), forKey: "manualTarget")
+        UserDefaults.standard.set(targetChosen, forKey: "manualTargetChosen")
     }
 
     /// The portal has no trip, and the train was followed online by its trip until now: its stops are looked up by
