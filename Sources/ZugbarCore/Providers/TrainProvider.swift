@@ -31,8 +31,15 @@ public enum Providers {
 
     /// A new network may be a train: the portals left alone after not answering are asked again right away.
     public static func joinedNetwork() {
-        for memory in [ice, oebb, sncf, Zugportal.shared, CDWiFi.shared] { memory.forget() }
+        for memory in memories { memory.forget() }
     }
+
+    /// The user looks for their train on the same network: the portals left alone are asked again right away.
+    public static func lookAgain() {
+        for memory in memories { memory.askAgain() }
+    }
+
+    private static var memories: [PortalMemory] { [ice, oebb, sncf, Zugportal.shared, CDWiFi.shared] }
 }
 
 /// A portal that isn't asked again and again where it doesn't answer with a train. Its address leads somewhere on the
@@ -120,6 +127,14 @@ final class PortalMemory: @unchecked Sendable {
     subscript(note: String) -> String? {
         get { lock.withLock { notes[note] } }
         set { lock.withLock { notes[note] = newValue } }
+    }
+
+    /// Ends the pauses. That the portal answered on this network still counts.
+    func askAgain() {
+        lock.withLock {
+            pauses = [:]
+            failures = 0
+        }
     }
 
     func forget() {

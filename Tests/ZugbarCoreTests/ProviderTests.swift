@@ -575,8 +575,8 @@ struct RestingPortalTests {
     }
 
     /// Asked every 15 s for `minutes`; when, in seconds.
-    private func asked(minutes: Int, answers: @escaping @Sendable (Int) -> Bool) async -> [Int] {
-        await asked(minutes: minutes) { second in
+    private func asked(minutes: Int, looksAgain: Int? = nil, answers: @escaping @Sendable (Int) -> Bool) async -> [Int] {
+        await asked(minutes: minutes, looksAgain: looksAgain) { second in
             guard answers(second) else { throw URLError(.timedOut) }
             return TrainStatus(provider: "DB")
         }
@@ -586,7 +586,7 @@ struct RestingPortalTests {
         let memory = PortalMemory(tries: 4)
         var asked: [Int] = []
         for second in stride(from: 0, through: minutes * 60, by: 15) {
-            if second == looksAgain { memory.forget() }
+            if second == looksAgain { memory.askAgain() }
             let tally = Tally()
             let portal = Portal {
                 tally.add()
@@ -620,9 +620,9 @@ struct RestingPortalTests {
         #expect(await asked(minutes: 12) { _ in try ICEPortal.parse(status: Data(), trip: Data()) } == [0, 15, 30, 45, 105, 225, 465])
     }
 
-    /// Silent from the third minute to the 20th.
-    @Test func askedAtLeastOnceAMinuteOnItsTrain() async {
-        let times = await asked(minutes: 30) { $0 <= 120 || $0 >= 20 * 60 }
+    /// Silent from the third minute to the 20th, with the panel opened meanwhile or not.
+    @Test(arguments: [nil, 6 * 60] as [Int?]) func askedAtLeastOnceAMinuteOnItsTrain(looksAgain: Int?) async {
+        let times = await asked(minutes: 30, looksAgain: looksAgain) { $0 <= 120 || $0 >= 20 * 60 }
         let gaps: [Int] = zip(times.dropFirst(), times).map { $0 - $1 }
         #expect((gaps.max() ?? .max) <= 60)
         #expect(times.first { $0 >= 20 * 60 } == 20 * 60)

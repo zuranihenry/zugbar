@@ -256,9 +256,13 @@ final class TrainMonitor {
         }
     }
 
-    /// On a new network, after waking or because the user asks: whatever was left alone for not answering may now.
+    /// On a new network or after waking: whatever was left alone for not answering may now.
     private func askEverythingAgain() {
         Providers.joinedNetwork()
+        lookUpAgain()
+    }
+
+    private func lookUpAgain() {
         stopsLookup = nil
         stopsBackoff = Self.lookupBackoff
         onBoardRouteFailures = [:]
@@ -409,7 +413,8 @@ final class TrainMonitor {
     /// Reload: also brings back an on-board train the user stopped tracking.
     func refresh() {
         dismissedTrain = nil
-        askEverythingAgain()
+        Providers.lookAgain()
+        lookUpAgain()
         ride.lookAgain()
         restart()
     }
@@ -418,7 +423,7 @@ final class TrainMonitor {
     /// it's followed online, as its own may be there by now.
     func lookAgain() {
         guard !isSnapshot, tracking != .onBoard else { return }
-        Providers.joinedNetwork()
+        Providers.lookAgain()
         if status == nil { ride.lookAgain() }
     }
 
