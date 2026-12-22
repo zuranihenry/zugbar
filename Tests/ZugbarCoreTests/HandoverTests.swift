@@ -268,6 +268,20 @@ struct HandoverTests {
         #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: JourneyPlan(trainName: "ICE 901", boardingStopID: "a"), status: status))
     }
 
+    /// Out on the S 3, got off at noon, and back on it: that's known by the same name.
+    @Test func theWayBackOnTheSameLineIsAnotherRide() {
+        var out = JourneyPlan(trainName: "S 3", destinationStopID: "b")
+        out.trainArrival = minutes(-120)
+        #expect(Handover.isNewRide("S 3 → Altdorf", plan: out, now: now))
+        #expect(!Handover.isNewRide("S 4 → Altdorf", plan: out, now: now))
+        #expect(!Handover.isNewRide("S 3 → Altdorf", plan: nil, now: now))
+        // Still on the way, just in, or not known: that train is meant.
+        for arrival in [minutes(10), minutes(-10), nil] {
+            out.trainArrival = arrival
+            #expect(!Handover.isNewRide("S 3 → Altdorf", plan: out, now: now))
+        }
+    }
+
     /// What was known of the connection is minutes old when the train gets in: it's asked about once more.
     @Test func aConnectionIsAskedAboutBeforeItsCalledMissed() async throws {
         let start = now

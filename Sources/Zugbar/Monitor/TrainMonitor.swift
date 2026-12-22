@@ -126,6 +126,10 @@ final class TrainMonitor {
                 ride.superseded()
                 // No reminders for the train followed before, also when the new one isn't found.
                 if let plan = journey.plan, !TrainName.same(manualTarget.label, plan.trainName) { journey.lastSnapshot = nil }
+                if restartsOnTargetChange, Handover.isNewRide(manualTarget.label, plan: journey.plan, now: Date()) {
+                    journey.clear()
+                    journey.lastSnapshot = nil
+                }
             }
             lookupOutages = 0
             if restartsOnTargetChange { restart() }
@@ -1105,7 +1109,9 @@ final class TrainMonitor {
             // Takes over Transitous's spelling, so the plan isn't dropped as belonging to another train.
             if let plan = journey.plan, plan.trainName == connection.name { journey.plan?.trainName = departure.displayName }
             let label = [departure.displayName, departure.headsign.map { "→ \($0)" }].compactMap { $0 }.joined(separator: " ")
-            manualTarget = .trip(id: departure.tripID, label: label)
+            // The same train still, not one the user chose anew.
+            quietlySetTarget(.trip(id: departure.tripID, label: label))
+            restart()
         }
     }
 

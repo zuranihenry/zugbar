@@ -70,6 +70,13 @@ public enum Handover {
         return chosen > arrival
     }
 
+    /// Whether the train the user chooses, `label`, is another one than that of `plan`, though named the same: e.g. the way
+    /// back on an S-Bahn line. Where they got off then isn't where they want to now.
+    public static func isNewRide(_ label: String, plan: JourneyPlan?, now: Date) -> Bool {
+        guard let plan else { return false }
+        return plan.isDone(at: now) && TrainName.same(label, plan.trainName)
+    }
+
     /// The plan's destination among the stops of `status`, when it's the planned train and stops there.
     private static func destination(of plan: JourneyPlan, in status: TrainStatus) -> Stop? {
         guard let name = status.trainName, TrainName.same(plan.trainName, name),
