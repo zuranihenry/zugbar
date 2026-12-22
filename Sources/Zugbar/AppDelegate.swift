@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let actions = AppActions(
             openSettings: { [weak self] in self?.showSettings() },
             openWindow: { [weak self] in self?.showWindow() },
-            closePopover: { [weak self] in self?.popover.performClose(nil) }
+            closePopover: { [weak self] in self?.popover.close() }
         )
         let hosting = NSHostingController(rootView: AppEnvironment(actions: actions) { PanelView(monitor: self.monitor) })
         hosting.sizingOptions = .preferredContentSize
@@ -133,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func togglePopover() {
         guard let button = statusItem.button else { return }
         if popover.isShown {
-            popover.performClose(nil)
+            popover.close()
         } else {
             NSApp.activate()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -202,7 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showWindow() {
-        popover.performClose(nil)
+        // Not performClose, which does nothing while the search's options are open in it.
+        popover.close()
         if mainWindow == nil {
             let hosting = NSHostingController(rootView: AppEnvironment(actions: actions) { MainWindow(monitor: self.monitor, window: self.windowState) })
             // The size is the window's; the toolbar comes from the page.
@@ -229,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showSettings() {
-        popover.performClose(nil)
+        popover.close()
         if settingsWindow == nil {
             let hosting = NSHostingController(rootView: AppEnvironment(actions: actions) { SettingsRoot(monitor: self.monitor) })
             // The size is the window's: sized by its content, it jumped around while switching pages.

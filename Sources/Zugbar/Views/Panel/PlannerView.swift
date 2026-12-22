@@ -60,7 +60,13 @@ struct PlannerView: View {
                 ideas
             }
         }
-        .onAppear { monitor.picker.loadLiveTrains() }
+        .onAppear {
+            monitor.picker.loadLiveTrains()
+            planner.searchIfOptionsChanged()
+        }
+        // Wherever they were changed.
+        .onChange(of: minTransfer) { planner.searchIfOptionsChanged() }
+        .onChange(of: regionalTrains) { planner.searchIfOptionsChanged() }
     }
 
     // MARK: Where from, where to
@@ -79,7 +85,7 @@ struct PlannerView: View {
                         }
                     }
                     Divider().padding(.leading, 26)
-                    field("circle.fill", strings.toPlaceholder, text: $planner.query, isSet: planner.target != nil) {
+                    field("circle.fill", strings.toPlaceholder, text: $planner.query, isSet: planner.target != nil, canPaste: !origin.query.isEmpty) {
                         if let first = planner.targets.first { planner.choose(first) }
                     }
                 }
@@ -134,34 +140,37 @@ struct PlannerView: View {
     @ViewBuilder private var changedOptions: some View {
         let planner = monitor.planner
         if hasChangedOptions {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if let time = planner.time {
-                        changed((planner.arrives ? strings.arriveBy : strings.departAt) + " " + strings.dayAndTime(time)) { planner.leaveNow() }
-                    }
-                    if minTransfer > 0 {
-                        changed(strings.transferFrom(minTransfer)) { minTransfer = 0; planner.search() }
-                    }
-                    if !regionalTrains {
-                        changed(strings.withoutRegional) { regionalTrains = true; planner.search() }
-                    }
+            WrappingRow {
+                if let time = planner.time {
+                    changed((planner.arrives ? strings.arriveBy : strings.departAt) + " " + strings.dayAndTime(time)) { planner.leaveNow() }
                 }
+                if minTransfer > 0 { changed(strings.transferFrom(minTransfer)) { minTransfer = 0 } }
+                if !regionalTrains { changed(strings.withoutRegional) { regionalTrains = true } }
             }
         }
     }
 
     private var hasChangedOptions: Bool { monitor.planner.time != nil || minTransfer > 0 || !regionalTrains }
 
+    /// The words open the options, the cross takes this one back.
     private func changed(_ title: String, reset: @escaping () -> Void) -> some View {
-        Button(action: reset) {
-            HStack(spacing: 5) {
-                Text(title)
-                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            Button { showsOptions.wrappedValue = true } label: {
+                Text(title).padding(.leading, 10).padding(.vertical, 4).contentShape(Rectangle())
             }
+            .help(strings.searchOptions)
+            Button(action: reset) {
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                    .padding(.leading, 6).padding(.trailing, 10).frame(maxHeight: .infinity).contentShape(Rectangle())
+            }
+            .help(strings.reset)
+            .accessibilityLabel(strings.reset + ": " + title)
         }
-        .buttonStyle(ChipStyle())
-        .help(strings.clear)
-        .accessibilityHint(strings.clear)
+        .buttonStyle(.plain)
+        .font(.callout.weight(.medium))
+        .lineLimit(1)
+        .fixedSize()
+        .pressable()
     }
 
     // MARK: Results
@@ -189,7 +198,7 @@ struct PlannerView: View {
                     Text(strings.message(message)).foregroundStyle(.secondary)
                     if message == .regionalOff {
                         Spacer()
-                        Button(strings.enableRegional) { regionalTrains = true; planner.search() }.buttonStyle(ChipStyle())
+                        Button(strings.enableRegional) { regionalTrains = true }.buttonStyle(ChipStyle())
                     }
                 }
                 .font(.callout)
@@ -253,6 +262,7 @@ private struct SearchOptions: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .fillsWidth()
             .padding(.bottom, 4)
             OptionRow(title: strings.time) {
                 DatePicker(strings.time, selection: Binding(get: { planner.time ?? now }, set: { planner.time = $0 }))
@@ -264,8 +274,8 @@ private struct SearchOptions: View {
             TransferTimeRow(minutes: $minTransfer)
             OptionToggle(title: strings.regionalTrains, isOn: $regionalTrains)
         }
-        .onChange(of: minTransfer) { planner.search() }
-        .onChange(of: regionalTrains) { planner.search() }
+        // The time shown counts from then on: there's no arriving "now".
+        .onChange(of: planner.arrives) { if planner.arrives, planner.time == nil { planner.time = now } }
         .padding(14)
         .frame(width: 320)
     }
