@@ -23,8 +23,8 @@ struct PlatformChangeTests {
         // With a station ID the stop keeps its ID; without one it changes, and is still found by its place in the trip.
         #expect((old.stops[1].id == new.stops[1].id) == (parentId != nil))
         let plan = JourneyPlan(trainName: "RE 7", destinationStopID: new.stops[1].id)
-        let events = JourneyWatcher.events(old: old, oldTime: now, oldConnection: nil,
-                                           new: new, newTime: now.addingTimeInterval(60), newConnection: nil, plan: plan)
+        let events = JourneyWatcher.events(old: old, oldConnection: nil,
+                                           new: new, newConnection: nil, plan: plan)
         #expect(events.contains(.trackChanged(stop: "Buchenweiler Hbf", from: "10", to: "9")))
     }
 
@@ -36,12 +36,26 @@ struct PlatformChangeTests {
         let portal = TrainStatus(provider: "DB", trainName: "ICE 7", stops: [stop("8000001", "4")])
         let online = TrainStatus(provider: "Transitous", trainName: "ICE 7", stops: [stop("0-de:2:5", "5")])
         let plan = JourneyPlan(trainName: "ICE 7", destinationStopID: "0-de:2:5")
-        #expect(JourneyWatcher.events(old: portal, oldTime: now, oldConnection: nil,
-                                      new: online, newTime: now.addingTimeInterval(60), newConnection: nil, plan: plan).isEmpty)
+        #expect(JourneyWatcher.events(old: portal, oldConnection: nil,
+                                      new: online, newConnection: nil, plan: plan).isEmpty)
     }
 }
 
 struct DepartureBoardTests {
+    /// At a main station buses and the subway are most of what leaves.
+    @Test func asksForTrainsOnly() async throws {
+        let asked = URLBox()
+        let client = TransitousClient { url in
+            await asked.set(url)
+            return Data(#"{"stopTimes":[]}"#.utf8)
+        }
+        _ = try await client.departures(from: TransitousClient.Station(id: "a", name: "Ahornstadt"), count: 120)
+        let query = try #require(await asked.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems })
+        #expect(query.first { $0.name == "n" }?.value == "120")
+        #expect(query.first { $0.name == "mode" }?.value
+            == "HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN")
+    }
+
     func departure(_ tripID: String, realTime: Bool = true) -> TransitousClient.Departure {
         .init(tripID: tripID, displayName: "RB 12", line: "RB 12", headsign: nil, scheduled: utc("2099-01-01T10:00:00Z"),
               expected: nil, track: nil, cancelled: false, realTime: realTime)
@@ -157,6 +171,27 @@ struct RenumberedTripTests {
         #expect(try await transitous.fetch().trainName == "ICE 9701")
     }
 
+    /// Its trip known from the list of live trains, a typed train is only searched once that's gone.
+    @Test func aKnownTrainIsSearchedOnlyWhenItsTripIsGone() async throws {
+        let reloaded = Counter(), searches = Counter()
+        let (new, trip) = (map("new", "ICE 9703"), trip)
+        let loader: DataLoader = { url in
+            if url.path.hasSuffix("map/trips") {
+                await searches.increment()
+                return new
+            }
+            if url.query?.contains("tripId=listed") == true, await reloaded.value > 0 { throw ProviderError.badStatus(404) }
+            return trip
+        }
+        await Transitous.remember("ICE 9703", tripID: "listed", until: Date().addingTimeInterval(60 * 60))
+        let transitous = Transitous(query: "ICE 9703", loader: loader)
+        _ = try await transitous.fetch()
+        #expect(await searches.value == 0)
+        await reloaded.increment()
+        _ = try await transitous.fetch()
+        #expect(await searches.value == 1)
+    }
+
     /// A trip that keeps answering 404 waits like a train that isn't running, without a map download per update.
     @Test func aDeadTripIsNotSearchedOnEveryUpdate() async throws {
         let searches = Counter()
@@ -173,6 +208,26 @@ struct RenumberedTripTests {
         await #expect(throws: Transitous.LookupError.notRunning) { try await transitous.fetch() }
         await #expect(throws: Transitous.LookupError.notRunning) { try await transitous.fetch() }
         #expect(await searches.value == 2)
+    }
+
+    /// Known by the timetable alone it can still be on its way to its last stop, with the user on it.
+    @Test func aChosenTrainWithoutLiveDataLastsPastItsLastStop() async throws {
+        func isOver(arrived: Double, live: Bool, chosen: Bool) async throws -> Bool {
+            func time(_ minutes: Double) -> String { Date().addingTimeInterval(minutes * 60).formatted(.iso8601) }
+            let trip = Data(#"""
+            {"legs":[{"mode":"REGIONAL_RAIL","displayName":"RB 9704","realTime":\#(live),
+              "from":{"name":"Ahornstadt","departure":"\#(time(-arrived - 30))"},
+              "to":{"name":"Buchenweiler","arrival":"\#(time(-arrived))"}}]}
+            """#.utf8)
+            let train = Transitous(tripID: "last-\(arrived)-\(live)", label: "RB 9704", isChosen: chosen) { _ in trip }
+            do { _ = try await train.fetch() } catch Transitous.LookupError.tripEnded { return true }
+            return false
+        }
+        #expect(try await !isOver(arrived: 40, live: false, chosen: true))
+        #expect(try await isOver(arrived: 61, live: false, chosen: true))
+        #expect(try await isOver(arrived: 16, live: true, chosen: true))
+        #expect(try await isOver(arrived: 16, live: false, chosen: false))
+        #expect(try await !isOver(arrived: 14, live: false, chosen: false))
     }
 }
 

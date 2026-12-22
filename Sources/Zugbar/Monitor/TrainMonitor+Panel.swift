@@ -6,7 +6,7 @@ import ZugbarCore
 extension TrainMonitor {
     /// When the train really gets to the user's stop: the estimate where the reported time doesn't fit.
     func bestArrival(at stop: Stop) -> Date? {
-        guard let reported = stop.arrival else { return nil }
+        guard !stop.cancelled, let reported = stop.arrival else { return nil }
         guard let estimate = estimate(for: stop) else { return reported }
         return estimate.arrival
     }

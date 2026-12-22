@@ -8,7 +8,7 @@ private func point(_ km: Double, east: Double = 0) -> Coordinate {
 }
 
 /// Google polyline encoding, to build made-up segment shapes.
-private func encode(_ points: [Coordinate], precision: Double = 1e5) -> String {
+private func encode(_ points: [Coordinate], precision: Double = 1e4) -> String {
     var result = ""
     var last = (0, 0)
     func add(_ value: Int) {
@@ -88,6 +88,8 @@ struct MatcherTests {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let corners = ["min", "max"].compactMap { name in items.first { $0.name == name }?.value?.split(separator: ",").compactMap { Double($0) } }
             #expect(corners.count == 2)
+            // Lines as exact as needed to tell which one the train is on: half the data.
+            #expect(items.first { $0.name == "precision" }?.value == "4")
             for (axis, middle) in [50.12, 8.35].enumerated() {
                 #expect(abs((corners[0][axis] + corners[1][axis]) / 2 - middle) < 1e-9)
             }
@@ -199,6 +201,63 @@ struct RouterRideTests {
         #expect(!ride.shouldSearch(at: now.addingTimeInterval(3)))
     }
 
+    /// On a train nobody knows, or in a car with the paired phone: each search is half a megabyte in a big city.
+    @Test(arguments: [false, true])
+    func searchingInVainSlowsDown(savesData: Bool) {
+        var ride = RouterRide()
+        var searches: [Int] = []
+        for second in stride(from: 0, to: 7200, by: 3) {
+            let now = start.addingTimeInterval(Double(second))
+            ride.received(fix(Double(second) * 0.03), at: now)
+            guard ride.shouldSearch(at: now) else { continue }
+            ride.searched(found: false, at: now, savesData: savesData)
+            searches.append(second)
+        }
+        let gaps: [Int] = zip(searches.dropFirst(), searches).map { $0 - $1 }
+        let expected: [Int] = savesData ? [900, 900, 900, 900, 900, 900] : [15, 30, 60, 120, 900, 900]
+        #expect(Array(gaps.prefix(6)) == expected)
+    }
+
+    /// E.g. before the Wi-Fi's login page: a search that doesn't get through isn't one in vain.
+    @Test func aFailedSearchIsRepeatedSoon() {
+        var ride = RouterRide()
+        var searches: [Int] = []
+        for second in stride(from: 0, to: 1800, by: 3) {
+            let now = start.addingTimeInterval(Double(second))
+            ride.received(fix(Double(second) * 0.03), at: now)
+            guard ride.shouldSearch(at: now) else { continue }
+            searches.append(second)
+            // Through from the seventh on, on a Wi-Fi with a data limit.
+            if searches.count < 7 { ride.searchFailed(at: now) } else { ride.searched(found: false, at: now, savesData: true) }
+        }
+        let gaps: [Int] = zip(searches.dropFirst(), searches).map { $0 - $1 }
+        #expect(gaps == [15, 30, 60, 120, 120, 120, 900])
+    }
+
+    @Test func aStopOnTheWayBringsTheNextSearchForward() {
+        var ride = RouterRide()
+        ride.received(fix(0), at: start)
+        ride.received(fix(0.2), at: start.addingTimeInterval(3))
+        ride.searched(found: false, at: start.addingTimeInterval(3), savesData: true)
+        func stand(from: Double, seconds: Int) {
+            for second in stride(from: 0, through: seconds, by: 3) {
+                ride.received(fix(1, speed: 0), at: start.addingTimeInterval(from + Double(second)))
+            }
+            ride.received(fix(1.2), at: start.addingTimeInterval(from + Double(seconds) + 3))
+        }
+        // At a signal.
+        stand(from: 200, seconds: 30)
+        #expect(!ride.shouldSearch(at: start.addingTimeInterval(233)))
+        stand(from: 300, seconds: 60)
+        #expect(ride.shouldSearch(at: start.addingTimeInterval(363)))
+        ride.searched(found: false, at: start.addingTimeInterval(363), savesData: true)
+        #expect(!ride.shouldSearch(at: start.addingTimeInterval(380)))
+        // The user looks at the app.
+        ride.lookAgain()
+        ride.received(fix(1.4), at: start.addingTimeInterval(383))
+        #expect(ride.shouldSearch(at: start.addingTimeInterval(383)))
+    }
+
     @Test func pickSurvivesANewNetwork() {
         var ride = RouterRide()
         ride.received(fix(0), at: start)
@@ -226,6 +285,59 @@ struct RouterRideTests {
         notFollowed.picked(.init(tripID: "t1", label: "RB 1"))
         for _ in 0..<4 { notFollowed.unreachable() }
         #expect(notFollowed.pick == nil)
+    }
+
+    /// The lid was closed on it, and opened past its deadline: is it in at the change, or late?
+    @Test func thePickToChangeFromIsLookedUpLaterToo() {
+        let pick = RouterRide.Pick(tripID: "t1", label: "RB 1")
+        var ride = RouterRide()
+        ride.picked(pick)
+        let deadline = start.addingTimeInterval(3600), opened = deadline.addingTimeInterval(1200)
+        ride.followed(until: deadline)
+        for _ in 0..<4 { ride.unreachable() }
+        #expect(ride.pickToFollow(at: opened, isChangeDue: true) == pick)
+        #expect(ride.pickToFollow(at: opened) == nil)
+        // Dropped for good.
+        #expect(ride.pickToFollow(at: opened, isChangeDue: true) == nil)
+    }
+
+    /// Off the train's Wi-Fi and without internet for a while: the train is still shown, and followed until it's in.
+    @Test func thePickIsKeptWhenItsRouterGoesWithTheNetwork() {
+        var ride = RouterRide()
+        ride.received(fix(0), at: start)
+        ride.picked(.init(tripID: "t1", label: "RB 1"))
+        let deadline = start.addingTimeInterval(3600)
+        ride.followed(until: deadline)
+        ride.joinedNetwork()
+        for _ in 0..<6 { ride.unreachable() }
+        #expect(ride.isGone)
+        let before = ride.pickToFollow(at: start.addingTimeInterval(600))
+        #expect(before?.tripID == "t1")
+        let after = ride.pickToFollow(at: deadline)
+        #expect(after == nil)
+    }
+
+    /// The Mac was on the Wi-Fi of the train across the platform, and there's no network yet to look up the own one.
+    @Test func thePickIsKeptAfterAnotherTrainsWiFi() {
+        let pick = RouterRide.Pick(tripID: "t", label: "RB 1")
+        let deadline = start.addingTimeInterval(15 * 60), later = start.addingTimeInterval(40 * 60)
+        // Its router was gone before, or goes once on the next network.
+        for isGone in [true, false] {
+            var ride = RouterRide()
+            ride.picked(pick)
+            if isGone { for _ in 0..<6 { ride.unreachable() } }
+            ride.superseded()
+            ride.tookBack(pick, until: deadline)
+            ride.joinedNetwork()
+            for _ in 0..<6 { ride.unreachable() }
+            var given = ride
+            #expect(ride.pickToFollow(at: start.addingTimeInterval(14 * 60)) == pick)
+            #expect(given.pickToFollow(at: deadline) == nil)
+            // Looked up at last: until it gets in.
+            ride.followed(until: later)
+            #expect(ride.pickToFollow(at: deadline) == pick)
+            #expect(ride.pickToFollow(at: later) == nil)
+        }
     }
 
     @Test func stoppedSticksUntilTheRideEnds() {

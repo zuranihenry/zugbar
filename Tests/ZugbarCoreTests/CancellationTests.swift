@@ -45,33 +45,133 @@ struct CancellationTests {
         let new = try Transitous.parse(trip: trip(middleCancelled: true), now: t1)
         let destination = try #require(old.stops.first { $0.name == "Oberwald (Main) Hbf" })
         let plan = JourneyPlan(trainName: "ICE 1", destinationStopID: destination.id)
-        let first = JourneyWatcher.events(old: old, oldTime: t0, oldConnection: nil, new: new, newTime: t1, newConnection: nil, plan: plan)
+        let first = JourneyWatcher.events(old: old, oldConnection: nil, new: new, newConnection: nil, plan: plan)
         #expect(first == [.stopCancelled(stop: "Oberwald (Main) Hbf")])
-        let again = JourneyWatcher.events(old: new, oldTime: t0, oldConnection: nil, new: new, newTime: t1, newConnection: nil, plan: plan)
+        let again = JourneyWatcher.events(old: new, oldConnection: nil, new: new, newConnection: nil, plan: plan)
         #expect(again.isEmpty)
+    }
+
+    /// One notice, not one for each stop, and nothing about a change nobody gets to.
+    @Test func cancelledTrainNotifiesOnce() throws {
+        let runs = try Transitous.parse(trip: trip(middleCancelled: false), now: t0)
+        let cancelled = try Transitous.parse(trip: trip(middleCancelled: true, tripCancelled: true), now: t1)
+        #expect(!runs.isCancelled)
+        #expect(cancelled.isCancelled)
+        #expect(try !Transitous.parse(trip: trip(middleCancelled: true), now: t0).isCancelled)
+        var plan = JourneyPlan(trainName: "ICE 1", boardingStopID: runs.stops[0].id, destinationStopID: runs.stops[1].id)
+        // On time before, and now leaving a minute after the cancelled train would have got in.
+        var late = Connection(tripID: "x", name: "RB 2", headsign: nil, station: "Oberwald (Main) Hbf",
+                              scheduledDeparture: utc("2026-06-12T17:11:00Z"), expectedDeparture: utc("2026-06-12T17:30:00Z"), track: "7")
+        let before = late
+        late.expectedDeparture = nil
+        plan.connection = late
+        #expect(JourneyWatcher.events(old: runs, oldConnection: before, new: cancelled, newConnection: late, plan: plan)
+            == [.trainCancelled(name: "ICE 1")])
+        #expect(JourneyWatcher.events(old: cancelled, oldConnection: before, new: cancelled, newConnection: late, plan: plan).isEmpty)
+        // Only where the user sits is known.
+        #expect(JourneyWatcher.events(old: runs, oldConnection: nil, new: cancelled, newConnection: nil, plan: JourneyPlan(trainName: "ICE 1")).isEmpty)
+    }
+
+    /// E.g. a journey kept for later and opened after its train was cancelled.
+    @Test func cancelledFromTheStart() throws {
+        let cancelled = try Transitous.parse(trip: trip(middleCancelled: true, tripCancelled: true), now: t0)
+        let runs = try Transitous.parse(trip: trip(middleCancelled: false), now: t0)
+        let first = Connection(tripID: "1", name: "ICE 1", headsign: nil, station: runs.stops[0].name, scheduledDeparture: runs.stops[0].departure,
+                               expectedDeparture: nil, track: nil, finalStop: runs.stops[1].name)
+        let second = Connection(tripID: "2", name: "RB 2", headsign: nil, station: runs.stops[1].name,
+                                scheduledDeparture: utc("2026-06-12T17:30:00Z"), expectedDeparture: nil, track: nil, finalStop: "Unterwald")
+        var before = JourneyPlan(trainName: "ICE 0")
+        before.route = [first, second]
+        let made = Handover.plan(after: first, from: before, now: t0)
+        var plan = made.resolved(in: cancelled)
+        #expect(plan.boardingStopID == cancelled.stops[0].id)
+        #expect(plan.destinationStopID == cancelled.stops[1].id)
+        // Said once, also after the live data was gone for a while or the app was started again.
+        let events = JourneyWatcher.events(first: cancelled, plan: plan)
+        #expect(events == [.trainCancelled(name: "ICE 1")])
+        #expect(plan.withoutRepeatedWarnings(events) == events)
+        #expect(plan.withoutRepeatedWarnings(events).isEmpty)
+        #expect(JourneyWatcher.events(first: runs, plan: plan).isEmpty)
+        #expect(JourneyWatcher.events(first: cancelled, plan: JourneyPlan(trainName: "ICE 1")).isEmpty)
+        // It never gets to the change, and is the one to replace.
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1", last: cancelled, now: t0))
+        #expect(Handover.replacesFollowed(plan: plan, status: cancelled, now: t0))
+        #expect(!Handover.replacesFollowed(plan: plan, status: runs, now: t0))
+    }
+
+    /// The same, but the train only leaves out the stop where the user gets on, or off.
+    @Test func stopLeftOutFromTheStart() {
+        func train(_ cancelled: Set<String>, now: Date) -> TrainStatus {
+            let stops = [("a", "Astadt", 30.0), ("m", "Mstadt", 40), ("b", "Bstadt", 60), ("b2", "Bstadt", 65), ("c", "Cstadt", 90)].map { id, name, minute in
+                Stop(id: id, name: name, scheduledArrival: t0.addingTimeInterval(minute * 60), scheduledDeparture: t0.addingTimeInterval(minute * 60),
+                     passed: t0.addingTimeInterval(minute * 60) < now, cancelled: cancelled.contains(id))
+            }
+            return TrainStatus(provider: "Transitous", trainName: "RB 1", stops: stops)
+        }
+        var kept = JourneyPlan(trainName: "RB 1")
+        kept.pendingBoarding = "Astadt"
+        kept.pendingDestination = "Bstadt"
+        kept.connection = Connection(tripID: "2", name: "RE 5", headsign: nil, station: "Bstadt",
+                                     scheduledDeparture: t0.addingTimeInterval(80 * 60), expectedDeparture: nil, track: nil)
+        for (left, stop) in [(["a"], "Astadt"), (["b", "b2"], "Bstadt")] as [(Set<String>, String)] {
+            let status = train(left, now: t0)
+            var plan = kept.resolved(in: status)
+            #expect(plan.boardingStopID == "a")
+            #expect(plan.destinationStopID == "b")
+            #expect(Handover.replacesFollowed(plan: plan, status: status, now: t0))
+            // Said once, also after the app was started again.
+            let events = JourneyWatcher.events(first: status, plan: plan)
+            #expect(events == [.stopCancelled(stop: stop)])
+            #expect(plan.withoutRepeatedWarnings(events) == events)
+            #expect(plan.withoutRepeatedWarnings(events).isEmpty)
+            // On board already.
+            let later = t0.addingTimeInterval(35 * 60)
+            #expect(JourneyWatcher.events(first: train(left, now: later), plan: plan).isEmpty == (stop == "Astadt"))
+        }
+        // It calls at the other one of that name.
+        #expect(kept.resolved(in: train(["b"], now: t0)).destinationStopID == "b2")
+        #expect(JourneyWatcher.events(first: train(["m"], now: t0), plan: kept.resolved(in: train(["m"], now: t0))).isEmpty)
+    }
+
+    /// The train goes, but not from where the user waits, or not to the change.
+    @Test func theTrainThatLeavesOutTheStopIsReplaced() {
+        let now = utc("2026-06-12T17:00:00Z")
+        func train(from: Bool = true, to: Bool = true) -> TrainStatus {
+            TrainStatus(provider: "Transitous", trainName: "ICE 1", stops: [
+                Stop(id: "a", name: "Astadt", scheduledDeparture: now.addingTimeInterval(20 * 60), cancelled: !from),
+                Stop(id: "m", name: "Mstadt", scheduledArrival: now.addingTimeInterval(40 * 60)),
+                Stop(id: "b", name: "Bstadt", scheduledArrival: now.addingTimeInterval(60 * 60), cancelled: !to),
+            ])
+        }
+        let connection = Connection(tripID: "2", name: "RE 5", headsign: nil, station: "Bstadt",
+                                    scheduledDeparture: now.addingTimeInterval(70 * 60), expectedDeparture: nil, track: nil)
+        let plan = JourneyPlan(trainName: "ICE 1", boardingStopID: "a", destinationStopID: "b", connection: connection)
+        #expect(!Handover.replacesFollowed(plan: plan, status: train(), now: now))
+        #expect(Handover.replacesFollowed(plan: plan, status: train(from: false), now: now))
+        #expect(Handover.replacesFollowed(plan: plan, status: train(to: false), now: now))
+        // On the way already, the connection is what's left to change.
+        #expect(!Handover.replacesFollowed(plan: plan, status: train(to: false), now: now.addingTimeInterval(30 * 60)))
+        #expect(!Handover.replacesFollowed(plan: plan, status: nil, now: now))
+        #expect(Handover.replacesFollowed(plan: JourneyPlan(trainName: "ICE 1"), status: train(), now: now))
+    }
+
+    @Test func noChangeFromAStopTheTrainDoesntReach() throws {
+        let runs = try Transitous.parse(trip: trip(middleCancelled: false), now: t0)
+        let leftOut = try Transitous.parse(trip: trip(middleCancelled: true), now: t0)
+        let connection = Connection(tripID: "x", name: "RB 2", headsign: nil, station: "Oberwald (Main) Hbf",
+                                    scheduledDeparture: utc("2026-06-12T17:11:00Z"), expectedDeparture: nil, track: "7")
+        var waiting = connection
+        waiting.expectedDeparture = utc("2026-06-12T17:30:00Z")
+        let plan = JourneyPlan(trainName: "ICE 1", destinationStopID: runs.stops[1].id, connection: connection)
+        #expect(JourneyWatcher.events(old: runs, oldConnection: connection, new: leftOut, newConnection: connection, plan: plan)
+            == [.stopCancelled(stop: "Oberwald (Main) Hbf")])
+        let near = utc("2026-06-12T17:05:00Z")
+        #expect(Situation.of(runs, plan: plan, onBoard: true, now: near) == .transfer)
+        #expect(Situation.of(leftOut, plan: plan, onBoard: true, now: near) == .onBoard)
     }
 }
 
-struct DepartureReminderTests {
-    let t0 = utc("2026-06-12T16:00:00Z")
-
-    func status(departureIn minutes: Double, now: Date) -> TrainStatus {
-        let departure = now.addingTimeInterval(minutes * 60)
-        let stop = Stop(id: "mid", name: "Oberwald (Main) Hbf", scheduledDeparture: departure, expectedDeparture: departure, track: "7")
-        return TrainStatus(provider: "Transitous", trainName: "ICE 503", stops: [stop])
-    }
-
-    @Test func remindsBeforeDeparture() {
-        let plan = JourneyPlan(trainName: "ICE 503", boardingStopID: "mid")
-        let t1 = t0.addingTimeInterval(60)
-        let crossing = JourneyWatcher.events(old: status(departureIn: 10.5, now: t0), oldTime: t0, oldConnection: nil,
-                                             new: status(departureIn: 9.5, now: t1), newTime: t1, newConnection: nil, plan: plan)
-        #expect(crossing == [.departingSoon(stop: "Oberwald (Main) Hbf", minutes: 10, track: "7")])
-        let later = JourneyWatcher.events(old: status(departureIn: 9.5, now: t0), oldTime: t0, oldConnection: nil,
-                                          new: status(departureIn: 8.5, now: t1), newTime: t1, newConnection: nil, plan: plan)
-        #expect(later.isEmpty)
-    }
-
+struct SavedSettingsTests {
     @Test func oldSettingsKeepTheirValues() throws {
         let saved = Data(#"{"arrivalReminders":[30],"delayThreshold":5,"trackChanges":false,"connectionAlerts":true}"#.utf8)
         let settings = try JSONDecoder().decode(NotificationSettings.self, from: saved)

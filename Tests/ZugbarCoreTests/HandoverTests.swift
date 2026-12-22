@@ -79,7 +79,7 @@ struct HandoverTests {
         // A plan from yesterday comes back when the same train number runs again.
         let tomorrow = now.addingTimeInterval(24 * 60 * 60)
         #expect(!Handover.isDue(plan: plan, status: ice(arrival: tomorrow), now: tomorrow))
-        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", now: tomorrow))
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: nil, now: tomorrow))
     }
 
     @Test func connectionStillUnderwayIsFollowedAfterAWake() {
@@ -88,7 +88,7 @@ struct HandoverTests {
         long.connection?.finalArrival = minutes(130)
         let woken = minutes(90)
         #expect(Handover.isDue(plan: long, status: ice(arrival: minutes(5)), now: woken))
-        #expect(Handover.isDueAfterTripEnded(plan: long, trainName: "ICE 1356", now: woken))
+        #expect(Handover.isDueAfterTripEnded(plan: long, trainName: "ICE 1356", last: nil, now: woken))
         // Once it got there, it's over.
         #expect(!Handover.isDue(plan: long, status: ice(arrival: minutes(5)), now: minutes(135)))
         // Without an arrival time, an hour after leaving is as long as it counts.
@@ -99,10 +99,13 @@ struct HandoverTests {
     }
 
     @Test func dueAfterTheFollowedTripEnded() {
-        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", now: now))
-        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356 → München Hbf", now: now))
-        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "RE 1", now: now))
-        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: nil, now: now))
+        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: nil, now: now))
+        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356 → München Hbf", last: nil, now: now))
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "RE 1", last: nil, now: now))
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: nil, last: nil, now: now))
+        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: ice(arrival: now), now: now))
+        // It never got to the change.
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: ice(arrival: now, cancelled: true), now: now))
     }
 
     @Test func followsTransitousConnectionsByTrip() {
@@ -195,6 +198,19 @@ struct HandoverTests {
         #expect(Handover.fallbackDeadline(for: run(arrivingAtB: minutes(5), cancelled: true), plan: toB, now: now) == minutes(75))
     }
 
+    /// Its portal went away before it got late, and then the Wi-Fi drops for a moment.
+    @Test func aLateTrainSeenOnlineIsFollowedForLonger() {
+        let toB = JourneyPlan(trainName: "ICE 901", destinationStopID: "b")
+        let late = Handover.fallbackDeadline(minutes(20), seenOnline: run(arrivingAtB: minutes(35)), plan: toB, now: now)
+        #expect(late == minutes(50))
+        // By the timetable again, its delay unknown.
+        #expect(Handover.fallbackDeadline(late, seenOnline: run(arrivingAtB: minutes(5)), plan: toB, now: now) == minutes(50))
+        #expect(Handover.fallbackDeadline(minutes(20), seenOnline: run(arrivingAtB: minutes(35)), plan: nil, now: now) == minutes(75))
+        // Without times it doesn't go on for ever.
+        let unknown = TrainStatus(provider: "Transitous", trainName: "ICE 901", stops: [])
+        #expect(Handover.fallbackDeadline(minutes(20), seenOnline: unknown, plan: toB, now: now) == minutes(20))
+    }
+
     @Test func trainPickedFromRouterGPSEndsAtTheDestination() {
         // Picked from the router's GPS, with a destination set: once the router is gone, it's followed only that far.
         var status = run(arrivingAtB: minutes(5))
@@ -239,6 +255,242 @@ struct HandoverTests {
         #expect(!Handover.hasReached(plan: nil, status: run(arrivingAtB: minutes(-20)), now: now, grace: 15 * 60))
     }
 
+    /// Known by the timetable alone, a train can be well late: one the user chose isn't given up after a quarter of an hour.
+    @Test func aChosenTrainWithoutLiveDataGetsLonger() {
+        let toB = JourneyPlan(trainName: "ICE 901", boardingStopID: "a", destinationStopID: "b")
+        func isOver(arrived: Double, live: Bool?, chosen: Bool) -> Bool {
+            var status = run(arrivingAtB: minutes(-arrived))
+            status.hasLiveData = live
+            return Handover.hasReached(plan: toB, status: status, now: now, grace: Handover.arrivalGrace(for: status, isChosen: chosen))
+        }
+        #expect(isOver(arrived: 16, live: true, chosen: true))
+        #expect(isOver(arrived: 16, live: nil, chosen: true))
+        #expect(!isOver(arrived: 40, live: false, chosen: true))
+        #expect(isOver(arrived: 61, live: false, chosen: true))
+        #expect(isOver(arrived: 16, live: false, chosen: false))
+    }
+
+    /// Chosen again past the destination, it's not to get there.
+    @Test func chosenOnlyAfterItArrived() {
+        let toB = JourneyPlan(trainName: "ICE 901", boardingStopID: "a", destinationStopID: "b")
+        let status = run(arrivingAtB: minutes(-20))
+        #expect(Handover.isChosenAfterArrival(minutes(-5), plan: toB, status: status))
+        #expect(!Handover.isChosenAfterArrival(minutes(-60), plan: toB, status: status))
+        #expect(!Handover.isChosenAfterArrival(nil, plan: toB, status: status))
+        #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: nil, status: status))
+        #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: JourneyPlan(trainName: "ICE 901", boardingStopID: "a"), status: status))
+    }
+
+    /// Opened after the journey, the laptop goes on to its last train, which is over as well.
+    @Test func changedToOnlyAfterItArrived() {
+        var plan = JourneyPlan(trainName: "ICE 901", boardingStopID: "a", destinationStopID: "b")
+        plan.updated = minutes(-5)
+        #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: plan, status: run(arrivingAtB: minutes(-20))))
+        // Planned before, then chosen to see how it goes on.
+        plan.updated = minutes(-90)
+        #expect(Handover.isChosenAfterArrival(minutes(-5), plan: plan, status: run(arrivingAtB: minutes(-20))))
+    }
+
+    /// The S 3, at Bstadt `minute` minutes from now by the timetable, `late` minutes late; the other way from Cstadt.
+    func s3(_ name: String = "S 3", atB minute: Double, late: Double = 0, back: Bool = false) -> TrainStatus {
+        func stop(_ id: String, _ station: String, _ time: Double) -> Stop {
+            Stop(id: id, name: station, scheduledArrival: minutes(time), expectedArrival: minutes(time + late),
+                 scheduledDeparture: minutes(time), expectedDeparture: minutes(time + late))
+        }
+        let ends = [stop("a", "Astadt", minute + (back ? 20 : -20)), stop("c", "Cstadt", minute + (back ? -20 : 20))]
+        let between = stop("b", "Bstadt", minute)
+        return TrainStatus(provider: "Transitous", trainName: name,
+                           stops: back ? [ends[1], between, ends[0]] : [ends[0], between, ends[1]])
+    }
+
+    func toB(on status: TrainStatus, boarding: String? = nil) -> JourneyPlan {
+        var plan = JourneyPlan(trainName: "S 3", boardingStopID: boarding, destinationStopID: "b")
+        plan.noteArrival(in: status)
+        return plan
+    }
+
+    /// Out on the S 3, got off at Bstadt, and back on it: that's known by the same name.
+    @Test func theWayBackOnTheSameLineIsAnotherRide() {
+        for arrival in [-120.0, -7, 2] {
+            let out = toB(on: s3(atB: arrival), boarding: "a")
+            #expect(Handover.isNewRide(s3(atB: 6, back: true), plan: out, now: now) == true, "in at \(arrival)")
+            #expect(!Handover.isNewRide(s3("S 4", atB: 6, back: true), plan: out, now: now))
+        }
+        #expect(!Handover.isNewRide(s3(atB: 6, back: true), plan: nil, now: now))
+        // The first one was late.
+        #expect(Handover.isNewRide(s3(atB: 6, back: true), plan: toB(on: s3(atB: -10, late: 9)), now: now))
+        // On with the next one.
+        #expect(Handover.isNewRide(s3(atB: 4), plan: toB(on: s3(atB: -7), boarding: "a"), now: now))
+        // Still on the way: another one to the same place.
+        #expect(!Handover.isNewRide(s3(atB: 20), plan: toB(on: s3(atB: 10)), now: now))
+        #expect(!Handover.isNewRide(s3(atB: 6, back: true), plan: JourneyPlan(trainName: "S 3", destinationStopID: "b"), now: now))
+        // Still to change there.
+        var changing = toB(on: s3(atB: -120))
+        changing.connection = connection
+        #expect(!Handover.isNewRide(s3(atB: 6, back: true), plan: changing, now: now))
+    }
+
+    /// Nothing got through for a while, and the user chooses the train again: it's in much later than was known.
+    @Test func theLateTrainChosenAgainIsTheSameRide() {
+        let known = toB(on: s3(atB: -18))
+        #expect(!Handover.isNewRide(s3(atB: -18, late: 35), plan: known, now: now))
+        #expect(!Handover.isNewRide(s3(atB: -18, late: 35), plan: known, now: minutes(-10)))
+    }
+
+    /// Missed, and the next one is taken from the same stop.
+    @Test func theNextTrainInsteadOfAMissedOneKeepsThePlan() {
+        #expect(!Handover.isNewRide(s3(atB: 25), plan: toB(on: s3(atB: -5), boarding: "a"), now: now))
+    }
+
+    /// Saved by an older version, or the train doesn't call there: by the time since the arrival.
+    @Test func withoutTheTimetableTheRideIsOverAfterAWhile() {
+        var plan = JourneyPlan(trainName: "S 3", destinationStopID: "b")
+        plan.trainArrival = minutes(-10)
+        #expect(!Handover.isNewRide(s3(atB: 4), plan: plan, now: now))
+        plan.trainArrival = minutes(-20)
+        #expect(Handover.isNewRide(s3(atB: 4), plan: plan, now: now))
+    }
+
+    /// What was known of the connection is minutes old when the train gets in: it's asked about once more.
+    @Test func aConnectionIsAskedAboutBeforeItsCalledMissed() async throws {
+        let start = now
+        @Sendable func time(_ minutes: Double) -> String { start.addingTimeInterval(minutes * 60).formatted(.iso8601) }
+        var known = Connection(tripID: "t", name: "RE 1", headsign: nil, station: "Astadt Hbf", scheduledDeparture: minutes(-5),
+                               expectedDeparture: nil, track: "3", finalStop: "Bstadt Hbf", finalArrival: minutes(70))
+        #expect(Handover.needsReplacement(known, arrival: now))
+
+        /// `leaves`: when the connection really does; `offline`: the path that doesn't get through.
+        func resolve(leaves: Double?, cancelled: Bool = false, live: Bool = true, offline: String? = nil, _ connection: Connection) async -> (LostConnection, [String]) {
+            let asked = PathLog()
+            let client = TransitousClient { url in
+                await asked.add(url.lastPathComponent)
+                if url.lastPathComponent == offline { throw URLError(.notConnectedToInternet) }
+                switch url.lastPathComponent {
+                case "trip":
+                    guard let leaves else { throw ProviderError.badStatus(404) }
+                    return Data("""
+                    {"legs":[{"mode":"REGIONAL_RAIL","displayName":"RE 1","cancelled":\(cancelled),"realTime":\(live),
+                      "from":{"name":"Astadt Hbf","stopId":"n","departure":"\(time(leaves))",
+                              "scheduledDeparture":"\(time(-5))"},
+                      "to":{"name":"Bstadt Hbf","stopId":"r","arrival":"\(time(70))"}}]}
+                    """.utf8)
+                case "geocode": return Data(#"[{"type":"STOP","id":"x","name":"X","modes":["REGIONAL_RAIL"]}]"#.utf8)
+                case "plan":
+                    return Data("""
+                    {"itineraries":[{"legs":[{"mode":"REGIONAL_RAIL","tripId":"later","displayName":"RE 3",
+                      "from":{"name":"X","departure":"\(time(30))"},
+                      "to":{"name":"Y","arrival":"\(time(90))"}}]}]}
+                    """.utf8)
+                default: throw ProviderError.badStatus(404)
+                }
+            }
+            let found = await client.resolve(connection, arrival: now, to: nil)
+            return (found, await asked.paths)
+        }
+
+        // It waited.
+        guard case (.catchable(let waiting), let asked) = await resolve(leaves: 3, known) else { return #expect(Bool(false)) }
+        #expect(waiting.departure == minutes(3))
+        #expect(asked == ["trip"])
+        // Gone, cancelled, or its trip isn't known any more.
+        for (leaves, cancelled) in [(-4.0 as Double?, false), (3, true), (nil, false)] {
+            guard case (.replaced(let next), _) = await resolve(leaves: leaves, cancelled: cancelled, known) else { return #expect(Bool(false)) }
+            #expect(next.map(\.name) == ["RE 3"])
+            #expect(next[0].station == "Astadt Hbf")
+        }
+        // Known to be cancelled, it runs again by live data only.
+        var cancelled = known
+        cancelled.cancelled = true
+        guard case (.catchable, _) = await resolve(leaves: 3, cancelled) else { return #expect(Bool(false)) }
+        guard case (.replaced, _) = await resolve(leaves: 3, live: false, cancelled) else { return #expect(Bool(false)) }
+        // Without network nothing is said about it, whichever question fails.
+        #expect(await resolve(leaves: 3, offline: "trip", known).0 == .noNetwork)
+        #expect(await resolve(leaves: -4, offline: "plan", known).0 == .noNetwork)
+        // One that was shared has no trip yet.
+        known.portalStationID = "shared"
+        #expect(await !resolve(leaves: 3, known).1.contains("trip"))
+    }
+
+    /// The next train of that name, or tomorrow's, isn't the one a plan or a typed name was meant for.
+    @Test func whatBelongsToARideGoesWithIt() {
+        func hours(_ value: Double) -> Date { minutes(value * 60) }
+        var ridden = plan
+        ridden.updated = hours(-1)
+        ridden.plannedArrival = minutes(-10)
+        ridden.boarded = now
+        // The connection gets in at an hour past.
+        #expect(!ridden.isOver(at: hours(5)))
+        #expect(!ridden.isOver(at: hours(7)))
+        #expect(ridden.isOver(at: hours(8)))
+        // Planned ahead for the day after.
+        var ahead = ridden
+        ahead.plannedArrival = hours(30)
+        #expect(!ahead.isOver(at: hours(20)))
+        // Set again while the train is hours late.
+        ridden.updated = hours(7)
+        #expect(!ridden.isOver(at: hours(8)))
+        // With no end known, it goes by when it was set.
+        var seated = JourneyPlan(trainName: "ICE 1356")
+        seated.seat = Seat(coach: "7")
+        #expect(!seated.isOver(at: hours(48)))
+        seated.updated = now
+        #expect(!seated.isOver(at: hours(17)))
+        #expect(seated.isOver(at: hours(19)))
+    }
+
+    @Test func aLaterTrainIsOneStillToCome() {
+        #expect(Handover.laterThan(connection, now: now) == minutes(11))
+        #expect(Handover.laterThan(connection, now: minutes(60)) == minutes(60))
+    }
+
+    /// The plan lasts as long as the train followed now, however late or long after the journey first planned.
+    @Test func aPlanLastsUntilItsTrainIsIn() {
+        func hours(_ value: Double) -> Date { minutes(value * 60) }
+        // Missed in the evening, and the next train leaves in the morning.
+        var missed = JourneyPlan(trainName: "RE 1", destinationStopID: "b")
+        missed.plannedArrival = hours(2)
+        missed.updated = now
+        var early = connection
+        early.scheduledDeparture = hours(9)
+        early.finalArrival = hours(11)
+        let morning = Handover.plan(after: early, from: missed, now: now)
+        #expect(morning.plannedArrival == hours(2))
+        #expect(!morning.isOver(at: hours(8.7)))
+        #expect(morning.isOver(at: hours(18)))
+        // Hours late.
+        missed.noteArrival(in: TrainStatus(provider: "", trainName: "RE 1", stops: [
+            Stop(id: "b", name: "Bstadt", scheduledArrival: hours(2), expectedArrival: hours(8.5)),
+            Stop(id: "c", name: "Cstadt", scheduledArrival: hours(3), expectedArrival: hours(9.5)),
+        ]))
+        #expect(missed.trainArrival == hours(8.5))
+        #expect(!missed.isOver(at: hours(8.4)))
+        // On a night train with only a seat: until its last stop. A moment without stops changes nothing.
+        var night = JourneyPlan(trainName: "NJ 2")
+        night.updated = now
+        night.boarded = hours(0.5)
+        #expect(night.isOver(at: hours(11)))
+        night.noteArrival(in: TrainStatus(provider: "", trainName: "NJ 2", stops: [Stop(id: "z", name: "Zstadt", scheduledArrival: hours(12))]))
+        night.noteArrival(in: TrainStatus(provider: "", trainName: "NJ 2"))
+        #expect(!night.isOver(at: hours(11)))
+    }
+
+    @Test func aTrainChosenByNameIsMeantForThatDay() {
+        let name = Handover.Target.name("ICE 1356"), trip = Handover.Target.trip(id: "t", label: "ICE 1356")
+        #expect(!name.isOver(chosen: now, plan: nil, now: minutes(14 * 60)))
+        #expect(name.isOver(chosen: now, plan: nil, now: minutes(23 * 60)))
+        #expect(!trip.isOver(chosen: now, plan: nil, now: minutes(23 * 60)))
+        // From before the time was kept.
+        #expect(!name.isOver(chosen: nil, plan: nil, now: now))
+        // With a plan for the day after.
+        var tomorrow = plan
+        tomorrow.updated = now
+        tomorrow.plannedArrival = minutes(24 * 60)
+        #expect(!name.isOver(chosen: now, plan: tomorrow, now: minutes(23 * 60)))
+        #expect(name.isOver(chosen: now, plan: tomorrow, now: minutes(31 * 60)))
+        tomorrow.trainName = "ICE 599"
+        #expect(name.isOver(chosen: now, plan: tomorrow, now: minutes(23 * 60)))
+    }
+
     @Test func planFollowsTheTrainFromItsPortalToTransitous() {
         let portal = TrainStatus(provider: "DB", trainName: "ICE 1356", stops: [
             Stop(id: "8001844_00", name: "Erlangen"),
@@ -255,6 +507,27 @@ struct HandoverTests {
         #expect(moved.boardingStopID == "0-erl")
         #expect(moved.destinationStopID == "1-nbg")
         #expect(moved.remapped(from: online, to: portal) == plan)
+    }
+
+    /// Stopped while it was followed online, the train's portal answers again: the stops have other IDs there.
+    @Test func thePlansStopsAreFoundByNameToo() {
+        func ride(_ provider: String, ids: [String], from: Int = 0) -> TrainStatus {
+            let all: [Stop] = zip(ids, ["Astadt Hbf", "Bstadt", "Cstadt", "Dstadt"]).map { Stop(id: $0, name: $1, scheduledArrival: now) }
+            return TrainStatus(provider: provider, trainName: "ICE 9201", stops: Array(all[from...]))
+        }
+        let portal = ride("DB", ids: ["1", "2", "3", "4"]), online = ride("Transitous", ids: ["a", "b", "c", "d"])
+        var plan = JourneyPlan(trainName: "ICE 9201", boardingStopID: "b", destinationStopID: "c")
+        plan.noteArrival(in: online)
+        let onBoard = plan.resolved(in: portal)
+        #expect(onBoard.boardingStopID == "2")
+        #expect(onBoard.destinationStopID == "3")
+        #expect(plan.resolved(in: online) == plan)
+        // It doesn't call there: nothing else is meant.
+        #expect(plan.resolved(in: ride("DB", ids: ["1", "2", "3", "4"], from: 3)).destinationStopID == "c")
+        // Another stop is chosen: that one from then on.
+        plan.destinationStopID = "d"
+        plan.noteArrival(in: online)
+        #expect(plan.resolved(in: portal).destinationStopID == "4")
     }
 
     @Test func remappingLeavesOtherTrainsAlone() {
@@ -437,4 +710,10 @@ struct TrainNameTests {
         #expect(Handover.plan(after: third, from: plan, now: now).route == [fourth])
         #expect(Handover.boardedConnection(plan: plan, trainName: "RB 9", now: minutes(55)) == nil)
     }
+}
+
+/// What a stubbed loader was asked for, in order.
+private actor PathLog {
+    private(set) var paths: [String] = []
+    func add(_ path: String) { paths.append(path) }
 }

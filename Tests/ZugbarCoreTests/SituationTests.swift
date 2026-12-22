@@ -54,6 +54,17 @@ private func connection(leaving minutes: Double, track: String? = "12") -> Conne
         #expect(Situation.of(train(online: true), plan: plan, onBoard: false, chosen: .pickUp, now: now) == .pickUp)
         #expect(Situation.of(train(online: true), plan: nil, onBoard: false, now: now) == .onBoard)
     }
+
+    /// A chosen train ends at the user's destination; whoever picks someone up sees it go on.
+    @Test func whoRidesTheTrainThemselves() {
+        var plan = JourneyPlan(trainName: "ICE 1234", destinationStopID: "Cstadt")
+        #expect(!plan.isRidden(at: now))
+        #expect(plan.isRidden(at: now, chosen: .onBoard))
+        plan.boardingStopID = "Bstadt"
+        #expect(plan.isRidden(at: now))
+        #expect(!plan.isRidden(at: now, chosen: .pickUp))
+        #expect(JourneyPlan(trainName: "ICE 1234", destinationStopID: "Bstadt", connection: connection(leaving: 32)).isRidden(at: now))
+    }
 }
 
 @Suite struct PanelConfigurationTests {

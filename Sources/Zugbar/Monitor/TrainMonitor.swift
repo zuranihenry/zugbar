@@ -25,6 +25,11 @@ final class TrainMonitor {
             case .trip(let id, let label): self = .trip(id: id, label: label)
             }
         }
+
+        func isOver(chosen: Date?, plan: JourneyPlan?) -> Bool {
+            guard case .name(let name) = self else { return false }
+            return Handover.Target.name(name).isOver(chosen: chosen, plan: plan, now: Date())
+        }
     }
 
     enum LookupMessage: Equatable {
@@ -81,6 +86,7 @@ final class TrainMonitor {
             guard demoMode != oldValue else { return }
             // The demo train would replace the real plan; it comes back, and the demo state goes, when demo mode ends.
             if demoMode {
+                takeBackFollowed()
                 stashedPlan = journey.plan
             } else {
                 lost()
@@ -107,21 +113,39 @@ final class TrainMonitor {
     }
     /// For the train shown.
     var chosenSituation: Situation? {
-        get { choice.flatMap { choice in status?.trainName.map { TrainName.same($0, choice.train) } == true ? choice.situation : nil } }
+        get { chosenSituation(for: status?.trainName) }
         set { choice = newValue.flatMap { situation in status?.trainName.map { Choice(train: $0, situation: situation) } } }
+    }
+
+    private func chosenSituation(for train: String?) -> Situation? {
+        guard let choice, let train, TrainName.same(train, choice.train) else { return nil }
+        return choice.situation
     }
 
     /// Followed online when no on-board portal answers. On-board data always takes precedence.
     var manualTarget: ManualTarget? = TrainMonitor.loadTarget() {
         didSet {
             guard manualTarget != oldValue else { return }
-            UserDefaults.standard.set(try? JSONEncoder().encode(manualTarget), forKey: "manualTarget")
-            if manualTarget != nil { ride.superseded() }
+            if savesTarget { saveTarget() }
+            if let manualTarget {
+                ride.superseded()
+                // No reminders for the train followed before, also when the new one isn't found.
+                if let plan = journey.plan, !TrainName.same(manualTarget.label, plan.trainName) { journey.lastSnapshot = nil }
+                if restartsOnTargetChange { isNewlyFollowed = true }
+            }
             lookupOutages = 0
             if restartsOnTargetChange { restart() }
         }
     }
     @ObservationIgnored private var restartsOnTargetChange = true
+    @ObservationIgnored private var savesTarget = true
+    /// The user chose the train, or the GPS found it, and it wasn't looked up yet.
+    @ObservationIgnored private var isNewlyFollowed = false
+    @ObservationIgnored private var targetChosen = UserDefaults.standard.object(forKey: "manualTargetChosen") as? Date
+    /// What was followed, while the portal of another train answers; its plan is put aside in `journey`. What's saved
+    /// stays as it is.
+    @ObservationIgnored private var aside: (target: ManualTarget?, onBoardTrain: (name: String, until: Date)?, pick: RouterRide.Pick?)?
+    @ObservationIgnored private var otherTrain = OtherTrainWatch()
     /// The train the user changed from at the plan's destination. Its portal is ignored for a while,
     /// so the Wi-Fi still reaching the platform doesn't pull tracking back to it.
     @ObservationIgnored private var leftTrain: (name: String, at: Date)?
@@ -134,6 +158,9 @@ final class TrainMonitor {
     @ObservationIgnored private var borrowedStops = BorrowedStops()
     /// The train whose stops were last looked up for that, and when to look again.
     @ObservationIgnored private var stopsLookup: (train: String, next: Date)?
+    @ObservationIgnored private var stopsBackoff = TrainMonitor.lookupBackoff
+    /// Each lookup may be a map of all trains, on a Wi-Fi that hardly gets anything through.
+    private static let lookupBackoff = Backoff(first: 30, longest: 10 * 60)
 
     var trainDraft = ""
 
@@ -144,9 +171,9 @@ final class TrainMonitor {
     /// as soon as it has one.
     private var onBoardRoutes: [String: Route] = [:]
     private var onBoardRouteRequests: Set<String> = []
-    /// When loading a route failed, e.g. because the train Wi-Fi had no internet yet, or Transitous no shape; retried
-    /// after two minutes.
-    private var onBoardRouteFailures: [String: Date] = [:]
+    /// Trains whose route couldn't be loaded, e.g. because the train Wi-Fi had no internet yet, or Transitous no shape,
+    /// and when to try again.
+    @ObservationIgnored private var onBoardRouteFailures: [String: (next: Date, backoff: Backoff)] = [:]
 
     private var provider: (any TrainProvider)?
     private var failures = 0
@@ -167,6 +194,10 @@ final class TrainMonitor {
     @ObservationIgnored private var networkJoined = Date()
     /// The DHCP domains when last joining a network: path updates also come from VPNs and lease renewals.
     @ObservationIgnored private var networkDomains: [String] = []
+    @ObservationIgnored private var networkRouter: String?
+    @ObservationIgnored private var wasOffline = false
+    @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var sleepGap = SleepGap()
     private let pathMonitor = NWPathMonitor()
     private let client: TransitousClient
 
@@ -203,9 +234,11 @@ final class TrainMonitor {
         startPhone()
         restart()
         // Boarding means joining a new network; look for a portal right away.
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let isConnected = path.status == .satisfied
             Task { @MainActor in
                 guard let self, !self.demoMode else { return }
+                self.askPortalsOnNewNetwork(isConnected: isConnected)
                 let domains = OnboardNetwork.dhcpDomains
                 if domains != self.networkDomains {
                     self.networkDomains = domains
@@ -214,12 +247,39 @@ final class TrainMonitor {
                     self.sbbTried = nil
                     self.ride.joinedNetwork()
                     self.routerAnswers = nil
-                    Providers.joinedNetwork()
+                    self.askEverythingAgain()
                 }
                 self.restart()
             }
         }
         pathMonitor.start(queue: .global(qos: .utility))
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.askEverythingAgain() }
+        }
+    }
+
+    /// On a new network or after waking: whatever was left alone for not answering may now.
+    private func askEverythingAgain() {
+        Providers.joinedNetwork()
+        lookUpAgain()
+    }
+
+    private func lookUpAgain() {
+        stopsLookup = nil
+        stopsBackoff = Self.lookupBackoff
+        onBoardRouteFailures = [:]
+    }
+
+    /// Not every train's Wi-Fi has a DHCP domain to tell it by. Asking its portals once too often costs little; left
+    /// alone, a train would be missed.
+    private func askPortalsOnNewNetwork(isConnected: Bool) {
+        guard isConnected else { return wasOffline = true }
+        let router = OnboardNetwork.router
+        if wasOffline || router != networkRouter { askEverythingAgain() }
+        wasOffline = false
+        networkRouter = router
     }
 
     /// A static monitor for rendering screenshots; doesn't poll.
@@ -302,6 +362,8 @@ final class TrainMonitor {
 
     /// Stops whatever is being shown: online following, demo mode, or (until the network changes) the on-board train.
     func endTracking() {
+        // No reminders for a train that isn't followed any more.
+        journey.lastSnapshot = nil
         switch tracking {
         case .demo: demoMode = false
         case .online: stopTracking()
@@ -309,7 +371,10 @@ final class TrainMonitor {
             dismissedTrain = status?.trainName.map { ($0, Date()) }
             trips.finish()
             onBoardTrain = nil
+            // Not on it any more: the next one isn't just another train's Wi-Fi.
+            if aside == nil { journey.plan?.boarded = nil }
             lost()
+            takeBackFollowed()
             restart()
         case nil: break
         }
@@ -352,7 +417,18 @@ final class TrainMonitor {
     /// Reload: also brings back an on-board train the user stopped tracking.
     func refresh() {
         dismissedTrain = nil
+        Providers.lookAgain()
+        lookUpAgain()
+        ride.lookAgain()
         restart()
+    }
+
+    /// The user looks for their train: portals left alone and the search by GPS get another try. The portals also while
+    /// it's followed online, as its own may be there by now.
+    func lookAgain() {
+        guard !isSnapshot, tracking != .onBoard else { return }
+        Providers.lookAgain()
+        if status == nil { ride.lookAgain() }
     }
 
     // MARK: - Manual tracking
@@ -361,7 +437,20 @@ final class TrainMonitor {
         let name = trainDraft.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return manualTarget = nil }
         history.record(.train(name))
-        manualTarget = .name(name)
+        guard let known = picker.liveTrain(named: name) else { return follow(.name(name)) }
+        // Without another map of all trains to find it. Still by name, so it's searched when Transitous renumbers trips.
+        Task {
+            await Transitous.remember(known.name, tripID: known.tripID, until: Date().addingTimeInterval(60 * 60))
+            follow(.name(known.name))
+        }
+    }
+
+    private func follow(_ target: ManualTarget) {
+        guard manualTarget == target else { return manualTarget = target }
+        // Chosen again: meant from now on, and looked for right away.
+        isNewlyFollowed = true
+        saveTarget()
+        restart()
     }
 
     var suggestions: [TrainHistory.Item] { history.suggestions(at: now) }
@@ -591,13 +680,19 @@ final class TrainMonitor {
                           search.tripID == journey.plan?.connection?.tripID, Date().timeIntervalSince(search.at) > 120 {
                     // The search for the next train failed without network, e.g. right after waking: again.
                     followConnection()
+                } else if status == nil, manualTarget?.isOver(chosen: targetChosen, plan: journey.plan) == true {
+                    quietlySetTarget(nil)
+                    lookupMessage = nil
                 } else if let manualTarget {
                     await lookUp(manualTarget)
                 } else if let train = fallbackTrain {
                     await lookUp(.name(train), fallback: true)
-                } else if let pick = ride.pickToFollow(at: Date()) {
+                } else if let pick = ride.pickToFollow(at: Date(), isChangeDue: isConnectionDue(afterTripOf: ride.pick?.label)) {
                     // Picked from the router's GPS earlier: back after Reload, a network change or a failed update.
                     await lookUp(pick)
+                } else if status == nil, isLastSeenArrived {
+                    // It got in while the Mac was on another train's Wi-Fi, or asleep.
+                    followConnection()
                 } else if ride.shouldSearch(at: Date()) {
                     await followRouterTrain()
                 }
@@ -635,18 +730,80 @@ final class TrainMonitor {
                                         json: PortalRecorder.wrap(URLSession.portal.jsonLoader))
         var answer = await Self.firstResponding(portals)
         if answer == nil, let first = try? await phone.trainProvider.fetch() { answer = (phone.trainProvider, first) }
-        guard let (found, first) = answer, !Task.isCancelled, !isLeftBehind(first) else { return false }
+        guard !Task.isCancelled else { return false }
+        if answer == nil, provider == nil, aside != nil { otherPortalGone() }
+        guard let (found, first) = answer, !isLeftBehind(first),
+              !Handover.isStandingBy(first, shown: status, target: manualTarget?.label, plan: journey.plan, now: Date())
+        else { return false }
         if first.stops.isEmpty { await rememberTrip(of: first) }
         guard !Task.isCancelled else { return false }
         provider = found
-        ride.superseded()
-        // The portal leads from now on. A search from before boarding, or the train itself followed while waiting for
-        // it, shouldn't come back once this train's Wi-Fi is gone: it's then followed online only to the destination.
-        if manualTarget != nil, first.trainName != nil {
-            quietlySetTarget(nil)
-        }
         apply(first)
         return true
+    }
+
+    /// The portal of a train answers. It leads from now on if it's the one followed: a search from before boarding, or
+    /// the train itself followed while waiting for it, shouldn't come back once this train's Wi-Fi is gone, as it's
+    /// then followed online only to the destination. Another train's only leads once the user rides it.
+    private func met(_ portal: TrainStatus) {
+        guard let name = portal.trainName else { return }
+        let now = Date()
+        // Shown until now may be one picked by GPS, which isn't kept as the train on board.
+        let follows = manualTarget != nil || Handover.isOnPlanned(journey.plan, trains: [onBoardTrain?.name, status?.trainName], now: now)
+        let target = (aside?.target ?? manualTarget)?.label, plan = journey.planAside ?? journey.plan
+        let isMeant = Handover.isMeant(name, target: target, plan: plan, now: now)
+        let gotOff = Handover.gotOff(at: portal, target: target, plan: plan, chosen: chosenSituation(for: plan?.trainName), now: now)
+        switch otherTrain.met(portal, follows: follows, isMeant: isMeant, isPlanned: journey.plan != nil, gotOff: gotOff, at: now) {
+        case .leads:
+            forgetFollowed()
+        case .putAside:
+            aside = (manualTarget, onBoardTrain, ride.pick)
+            onBoardTrain = nil
+            savesTarget = false
+            quietlySetTarget(nil)
+            savesTarget = true
+            journey.putAside()
+        case .takeBack:
+            takeBackFollowed()
+            forgetFollowed()
+        case .unchanged: break
+        }
+    }
+
+    private func forgetFollowed() {
+        journey.forgetAside()
+        if manualTarget != nil { quietlySetTarget(nil) }
+        guard aside != nil else { return }
+        aside = nil
+        otherTrain.nothingAside()
+        saveTarget()
+    }
+
+    private func takeBackFollowed() {
+        guard let aside else { return }
+        self.aside = nil
+        otherTrain.tookBack()
+        journey.takeBack()
+        let now = Date()
+        sleepGap.tookBack(at: now)
+        onBoardTrain = aside.onBoardTrain
+        savesTarget = false
+        quietlySetTarget(aside.target)
+        savesTarget = true
+        if let pick = aside.pick { ride.tookBack(pick, until: now.addingTimeInterval(15 * 60)) }
+    }
+
+    /// The other train is gone without the user having ridden it, unless they planned to.
+    private func otherPortalGone() {
+        if journey.plan != nil { return forgetFollowed() }
+        lost()
+        takeBackFollowed()
+    }
+
+    private func saveTarget() {
+        targetChosen = manualTarget == nil ? nil : Date()
+        UserDefaults.standard.set(try? JSONEncoder().encode(manualTarget), forKey: "manualTarget")
+        UserDefaults.standard.set(targetChosen, forKey: "manualTargetChosen")
     }
 
     /// The portal has no trip, and the train was followed online by its trip until now: its stops are looked up by
@@ -662,7 +819,9 @@ final class TrainMonitor {
 
     /// The on-board train to follow online while its portal doesn't answer, e.g. after the Wi-Fi dropped.
     private var fallbackTrain: String? {
-        guard let onBoardTrain, Date() < onBoardTrain.until else { return nil }
+        guard let onBoardTrain, Handover.isLookedUp(onBoardTrain.name, until: onBoardTrain.until, plan: journey.plan,
+                                                    last: journey.lastSnapshot?.status, now: Date())
+        else { return nil }
         return onBoardTrain.name
     }
 
@@ -686,8 +845,8 @@ final class TrainMonitor {
     @discardableResult
     private func lookUp(_ target: ManualTarget, fallback: Bool = false) async -> Error? {
         let online = switch target {
-        case .name(let name): Transitous(query: name)
-        case .trip(let id, let label): Transitous(tripID: id, label: label)
+        case .name(let name): Transitous(query: name, isChosen: !fallback)
+        case .trip(let id, let label): Transitous(tripID: id, label: label, isChosen: !fallback)
         }
         lookupMessage = .lookingUp(target.label)
         do {
@@ -707,7 +866,7 @@ final class TrainMonitor {
             if fallback, let error = error as? Transitous.LookupError {
                 onBoardTrain = nil
                 lookupMessage = nil
-                if error == .tripEnded, Handover.isDueAfterTripEnded(plan: journey.plan, trainName: target.label, now: Date()) {
+                if error == .tripEnded, isConnectionDue(afterTripOf: target.label) {
                     followConnection()
                 }
                 return error
@@ -715,7 +874,7 @@ final class TrainMonitor {
             switch error as? Transitous.LookupError {
             case .notRunning: lookupMessage = .notRunning(target.label)
             case .tripEnded:
-                if Handover.isDueAfterTripEnded(plan: journey.plan, trainName: target.label, now: Date()) {
+                if isConnectionDue(afterTripOf: target.label) {
                     followConnection()
                     return error
                 }
@@ -738,18 +897,32 @@ final class TrainMonitor {
         failures += 1
         if error as? Transitous.LookupError == .tripEnded {
             onBoardTrain = nil
-            if Handover.isDueAfterTripEnded(plan: journey.plan, trainName: status?.trainName, now: Date()) { return followConnection() }
+            if isConnectionDue(afterTripOf: status?.trainName) { return followConnection() }
             lost()
             lookupMessage = .tripEnded
             // A picked trip won't run again; a train name might tomorrow.
             if case .trip = manualTarget { quietlySetTarget(nil) }
         } else if (isOnline && error.isTransientNetwork) ? !staysUp(after: failures) : failures >= 4 {
+            if aside != nil {
+                otherPortalGone()
+                return restart()
+            }
             if arrivedAsWiFiWent { return followConnection() }
             // A portal that stops answering mid-trip is like a dropped Wi-Fi: the train stays up, and is looked for
             // again right away, on its portal and else online.
             if !isOnline, !demoMode, fallbackTrain != nil { return restart() }
             lost()
         }
+    }
+
+    private func isConnectionDue(afterTripOf train: String?) -> Bool {
+        Handover.isDueAfterTripEnded(plan: journey.plan, trainName: train, last: journey.lastSnapshot?.status, now: Date())
+    }
+
+    /// Whether the train no longer found was in at the change, by how it was last seen.
+    private var isLastSeenArrived: Bool {
+        let last = journey.lastSnapshot?.status, now = Date()
+        return otherTrain.isChangeDue(plan: journey.plan, last: last, now: now) || Handover.isOverdue(plan: journey.plan, last: last, now: now)
     }
 
     /// Train Wi-Fi often drops while pulling into a station, a little before the timetabled arrival.
@@ -770,7 +943,7 @@ final class TrainMonitor {
     /// Switches to the planned connection after the user changed trains at the destination.
     private func followConnection() {
         guard !demoMode, !findingReplacement, let plan = journey.plan, let connection = plan.connection else { return }
-        let arrival = status?.stops.first { $0.id == plan.destinationStopID }?.arrival
+        let arrival = (status ?? journey.lastSnapshot?.status)?.stops.first { $0.id == plan.destinationStopID }?.arrival
             ?? replacementSearch.flatMap { $0.tripID == connection.tripID ? $0.after : nil }
         if Handover.needsReplacement(connection, arrival: arrival) {
             // The connection is cancelled, or left before the train got in: take the next train to the same place
@@ -781,18 +954,30 @@ final class TrainMonitor {
             }
             findingReplacement = true
             let title = connection.cancelled ? strings.connectionCancelled : strings.connectionMissed
+            let after = arrival ?? Date()
             Task {
-                let (next, networkError) = await replacement(for: connection, to: plan.finalStop, after: arrival ?? Date())
-                replacementSearch = (connection.tripID, Date(), networkError, arrival ?? Date())
+                let found = await client.resolve(connection, arrival: after, to: plan.finalStop, minTransfer: minTransfer)
                 findingReplacement = false
-                if let next {
+                // The user changed the plan meanwhile, or started the demo.
+                guard !demoMode, let current = journey.plan?.connection, current.tripID == connection.tripID else { return }
+                if case .catchable(var waiting) = found {
+                    waiting.seat = current.seat
+                    journey.plan?.connection = waiting
+                    return followConnection()
+                }
+                replacementSearch = (connection.tripID, Date(), found == .noNetwork, after)
+                switch found {
+                case .replaced(let next):
                     Notifier.post(title: title, body: strings.nextRoute(next))
                     journey.plan?.route = next
                     followConnection()
-                } else if !networkError {
+                case .noNextTrain:
                     Notifier.post(title: title, body: strings.noNextTrain)
                     // Nothing to change to: the train is then followed only to the destination, as without a connection.
-                    if journey.plan?.connection?.tripID == connection.tripID { journey.plan?.connection = nil }
+                    // The connection may have been all that told the user rides it.
+                    journey.plan?.connection = nil
+                    journey.plan?.noteOnBoard(at: Date())
+                case .catchable, .noNetwork: break
                 }
             }
             return
@@ -813,34 +998,15 @@ final class TrainMonitor {
     /// `after`: when the train got in, kept for a retry once its status is gone.
     @ObservationIgnored private var replacementSearch: (tripID: String, at: Date, networkError: Bool, after: Date)?
 
-    /// The next way from where `connection` leaves to `final`, where the journey ends, or else to where the
-    /// connection itself goes: the trains to take, and whether the search failed for lack of network.
-    private func replacement(
-        for connection: Connection, to final: String?, after earliest: Date
-    ) async -> (next: [Connection]?, networkError: Bool) {
-        guard let final = final ?? connection.finalStop else { return (nil, false) }
-        do {
-            guard let from = try await client.stations(matching: connection.station).first,
-                  let to = try await client.stations(matching: final).first
-            else { return (nil, false) }
-            let options = try await client.routes(
-                from: from, to: to, after: earliest, regional: true,
-                minTransfer: UserDefaults.standard.integer(forKey: "minTransferMinutes")
-            )
-            guard var next = Handover.replacement(for: connection, in: options, after: earliest) else { return (nil, false) }
-            next[0].station = connection.station
-            return (next, false)
-        } catch {
-            return (nil, error.isTransientNetwork)
-        }
-    }
+    private var minTransfer: Int { UserDefaults.standard.integer(forKey: "minTransferMinutes") }
 
     /// Missed the train, or would rather take a later one: before changing, swaps the planned connection
     /// for the next one; after changing, follows the next train between the same two stops instead.
     func takeNextTrain() {
         guard let plan = journey.plan else { return }
         let leg: Connection
-        if let connection = plan.connection {
+        let following = Handover.replacesFollowed(plan: plan, status: status, now: Date())
+        if let connection = plan.connection, !following {
             leg = connection
         } else if let status, let boarding = status.stops.first(where: { $0.id == plan.boardingStopID }),
                   let final = status.stops.first(where: { $0.id == plan.destinationStopID })?.name ?? plan.pendingDestination {
@@ -850,10 +1016,9 @@ final class TrainMonitor {
         } else {
             return
         }
-        let following = plan.connection == nil
         Task {
-            let earliest = (leg.departure ?? Date()).addingTimeInterval(60)
-            guard let next = await replacement(for: leg, to: plan.finalStop, after: earliest).next else {
+            let earliest = Handover.laterThan(leg, now: Date())
+            guard let next = try? await client.nextRoute(for: leg, to: plan.finalStop, after: earliest, minTransfer: minTransfer) else {
                 Notifier.post(title: strings.takeNextTrain, body: strings.noNextTrain, force: true)
                 return
             }
@@ -964,7 +1129,9 @@ final class TrainMonitor {
             // Takes over Transitous's spelling, so the plan isn't dropped as belonging to another train.
             if let plan = journey.plan, plan.trainName == connection.name { journey.plan?.trainName = departure.displayName }
             let label = [departure.displayName, departure.headsign.map { "→ \($0)" }].compactMap { $0 }.joined(separator: " ")
-            manualTarget = .trip(id: departure.tripID, label: label)
+            // The same train still, not one the user chose anew.
+            quietlySetTarget(.trip(id: departure.tripID, label: label))
+            restart()
         }
     }
 
@@ -987,6 +1154,10 @@ final class TrainMonitor {
     private func apply(_ newStatus: TrainStatus) {
         guard !Task.isCancelled else { return }
         lookupOutages = 0
+        if !newStatus.isOnline, !demoMode {
+            met(newStatus)
+            ride.superseded()
+        }
         var newStatus = newStatus
         let anotherTrain = status?.trainName.flatMap { old in newStatus.trainName.map { !TrainName.same(old, $0) } } ?? false
         if anotherTrain { gpsFilter = GPSFilter() }
@@ -1013,12 +1184,21 @@ final class TrainMonitor {
             journey.plan = Handover.plan(after: connection, from: plan)
             journey.lastSnapshot = nil
         }
+        if isNewlyFollowed, newStatus.isOnline {
+            isNewlyFollowed = false
+            if Handover.isNewRide(newStatus, plan: journey.plan, now: Date()) {
+                journey.clear()
+                journey.lastSnapshot = nil
+            }
+        }
         // On board: the train's own portal, or the train picked from its router's GPS.
         let picked = manualTarget == nil && newStatus.isOnline && !ride.isGone
             && ride.pick.map { TrainName.same($0.label, newStatus.trainName ?? "") } == true
         journey.follow(newStatus, previous: status, onBoard: !demoMode && (!newStatus.isOnline || picked))
         if !newStatus.isOnline, !demoMode, let name = newStatus.trainName {
             onBoardTrain = (name, Handover.fallbackDeadline(for: newStatus, plan: journey.plan, now: Date()))
+        } else if !demoMode, let train = onBoardTrain, TrainName.same(train.name, newStatus.trainName ?? "") {
+            onBoardTrain = (train.name, Handover.fallbackDeadline(train.until, seenOnline: newStatus, plan: journey.plan, now: Date()))
         }
         journey.notifyChanges(to: newStatus, strings: strings)
         if !demoMode { journey.notifyLateArrival(of: newStatus, seen: Date(), strings: strings) }
@@ -1040,6 +1220,7 @@ final class TrainMonitor {
         }
         status = newStatus
         lastUpdate = Date()
+        otherTrain.updated()
         phone.share(newStatus.isOnline || isOnPhonesTrain || demoMode ? nil : newStatus)
         journey.refreshCoaches()
         estimates.prepareProfile(for: newStatus)
@@ -1051,22 +1232,39 @@ final class TrainMonitor {
         if newStatus.speed == nil { displaySpeed = nil }
         if Handover.isDue(plan: journey.plan, status: newStatus, now: Date()), !stillAboard(newStatus) {
             followConnection()
-        } else if newStatus.isOnline, manualTarget == nil,
-                  let train = onBoardTrain?.name ?? (followsPick && ride.isGone ? ride.pick?.label : nil),
-                  TrainName.same(train, newStatus.trainName ?? ""),
-                  Handover.hasReached(plan: journey.plan, status: newStatus, now: Date(), grace: 15 * 60), !stillAboard(newStatus) {
-            // The on-board train followed online, or the one picked from the router's GPS, got the user to their
-            // destination; it isn't followed on to its last stop. A picked train only once its router is gone: while
-            // it answers, the user is still on it, even in a tunnel without a fix.
+        } else if newStatus.isOnline, isRidden(newStatus),
+                  Handover.hasReached(plan: journey.plan, status: newStatus, now: Date(),
+                                      grace: Handover.arrivalGrace(for: newStatus, isChosen: manualTarget != nil)),
+                  !stillAboard(newStatus) {
+            // It got the user to their destination; it isn't followed on to its last stop.
+            let wasChosen = manualTarget != nil
+            quietlySetTarget(nil)
             onBoardTrain = nil
             ride.superseded()
             lost()
+            // The plan is done with too: chosen again, e.g. for the way back on the same line, the train would end by it.
+            if wasChosen {
+                journey.clear()
+                journey.lastSnapshot = nil
+            }
         }
+    }
+
+    /// Whether the user rides the train followed online, rather than waiting for someone on it. One picked from the
+    /// router's GPS only counts once its router is gone: while it answers, the user is still on it, even in a tunnel
+    /// without a fix.
+    private func isRidden(_ status: TrainStatus) -> Bool {
+        guard manualTarget == nil else {
+            return journey.plan?.isRidden(at: Date(), chosen: chosenSituation) == true
+                && !Handover.isChosenAfterArrival(targetChosen, plan: journey.plan, status: status)
+        }
+        let train = onBoardTrain?.name ?? (followsPick && ride.isGone ? ride.pick?.label : nil)
+        return train.map { TrainName.same($0, status.trainName ?? "") } == true
     }
 
     private func loadOnBoardRoute(for trainName: String) {
         guard !onBoardRouteRequests.contains(trainName) else { return }
-        if let failed = onBoardRouteFailures[trainName], Date().timeIntervalSince(failed) < 120 { return }
+        if let failed = onBoardRouteFailures[trainName], Date() < failed.next { return }
         onBoardRouteRequests.insert(trainName)
         Task {
             // Needs the train Wi-Fi to have internet access; without it the map keeps straight lines between stops.
@@ -1074,7 +1272,8 @@ final class TrainMonitor {
                 onBoardRoutes[trainName] = route
                 onBoardRouteFailures[trainName] = nil
             } else {
-                onBoardRouteFailures[trainName] = Date()
+                var backoff = onBoardRouteFailures[trainName]?.backoff ?? Self.lookupBackoff
+                onBoardRouteFailures[trainName] = (Date().addingTimeInterval(backoff.failed()), backoff)
             }
             onBoardRouteRequests.remove(trainName)
         }
@@ -1101,16 +1300,28 @@ final class TrainMonitor {
     private var stopsInterval: TimeInterval { DataSaver.shared.isOn ? 120 : 60 }
 
     private func lookUpStops(of trainName: String) {
-        if let last = stopsLookup, last.train == trainName, Date() < last.next { return }
+        if let last = stopsLookup, last.train == trainName {
+            if Date() < last.next { return }
+        } else {
+            stopsBackoff = Self.lookupBackoff
+        }
         // Longer than a lookup takes, so there's only one at a time.
-        stopsLookup = (trainName, Date().addingTimeInterval(120))
+        let deadline = Date().addingTimeInterval(120)
+        stopsLookup = (trainName, deadline)
         Task {
             var found = try? await Transitous(query: trainName).fetch()
             found?.trainName = trainName
-            guard stopsLookup?.train == trainName else { return }
-            // Without internet, or no such train online: what's there stays, and the portal's speed and GPS show anyway.
-            stopsLookup?.next = Date().addingTimeInterval(found == nil ? 30 : stopsInterval)
-            if let found { borrowedStops.take(found, at: Date()) }
+            guard stopsLookup.map({ $0.train == trainName }) ?? true else { return }
+            // Not when everything is asked again meanwhile, or was already.
+            if stopsLookup?.next == deadline {
+                // Without internet, or no such train online: what's there stays, and the portal's speed and GPS show
+                // anyway. Without any stops yet no destination can be set, so then it's asked again sooner.
+                let longest: TimeInterval = borrowedStops.covers(trainName) ? .infinity : 2 * 60
+                stopsLookup?.next = Date().addingTimeInterval(found == nil ? stopsBackoff.failed(atMost: longest) : stopsInterval)
+            }
+            guard let found else { return }
+            stopsBackoff.succeeded()
+            borrowedStops.take(found, at: Date())
         }
     }
 
@@ -1275,12 +1486,21 @@ final class TrainMonitor {
         guard let fix = ride.freshFix(at: Date()), let heading = ride.heading,
               manualTarget == nil, status == nil, provider == nil
         else { return }
-        let train = try? await client.train(at: fix, heading: heading, excluding: ride.rejected)
-        ride.searched(found: train != nil, at: Date())
-        guard let train, !Task.isCancelled, manualTarget == nil, status == nil, provider == nil else { return }
+        let train: NearbyTrain?
+        do {
+            train = try await client.train(at: fix, heading: heading, excluding: ride.rejected)
+        } catch {
+            // Ended by a restart, e.g. Reload: the next one is due right away.
+            if !Task.isCancelled { ride.searchFailed(at: Date()) }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        ride.searched(found: train != nil, at: Date(), savesData: DataSaver.shared.isOn)
+        guard let train, manualTarget == nil, status == nil, provider == nil else { return }
         // Not a manual target: that would be remembered after leaving the train and keep a portal from taking over.
         let pick = RouterRide.Pick(tripID: train.tripID, label: train.name)
         ride.picked(pick)
+        isNewlyFollowed = true
         await lookUp(pick)
     }
 
@@ -1437,6 +1657,8 @@ final class TrainMonitor {
         if Int(date.timeIntervalSince1970) != Int(now.timeIntervalSince1970) {
             now = date
             trips.finishIfIdle()
+            // Not by the times from before a sleep or another train's Wi-Fi.
+            if !sleepGap.isStale(seen: lastUpdate, at: date) { journey.remind(strings: strings) }
             // The last status may be from before the Wi-Fi went as the train pulled in.
             if let status, let lastUpdate, !demoMode { journey.notifyLateArrival(of: status, seen: lastUpdate, strings: strings) }
             // Picks up the setting being switched on and the train entering a new section without waiting for the next poll.

@@ -13,6 +13,10 @@ public enum ProviderError: Error, Equatable {
 public typealias DataLoader = @Sendable (URL) async throws -> Data
 
 public enum Providers {
+    private static let ice = PortalMemory(tries: 4)
+    private static let oebb = PortalMemory(tries: 4)
+    private static let sncf = PortalMemory(tries: 4)
+
     /// On-board Wi-Fi portals, probed in parallel.
     public static func onBoard(loader: @escaping DataLoader = URLSession.portal.loader) -> [any TrainProvider] {
         onBoard(loader: loader, json: loader)
@@ -20,14 +24,51 @@ public enum Providers {
 
     /// `json`: for the portals that are only looked for now and then; see `URLSession.jsonLoader`.
     public static func onBoard(loader: @escaping DataLoader, json: @escaping DataLoader) -> [any TrainProvider] {
-        [ICEPortal(loader: loader), OEBBRailnet(loader: loader), SNCFInoui(loader: loader),
+        [RestingPortal(ICEPortal(loader: loader), memory: ice), RestingPortal(OEBBRailnet(loader: loader), memory: oebb),
+         RestingPortal(SNCFInoui(loader: loader), memory: sncf),
          Zugportal(loader: json, router: loader), CDWiFi(loader: json)]
     }
 
     /// A new network may be a train: the portals left alone after not answering are asked again right away.
     public static func joinedNetwork() {
-        Zugportal.shared.forget()
-        CDWiFi.shared.forget()
+        for memory in memories { memory.forget() }
+    }
+
+    /// The user looks for their train on the same network: the portals left alone are asked again right away.
+    public static func lookAgain() {
+        for memory in memories { memory.askAgain() }
+    }
+
+    private static var memories: [PortalMemory] { [ice, oebb, sncf, Zugportal.shared, CDWiFi.shared] }
+}
+
+/// A portal that isn't asked again and again where it doesn't answer with a train. Its address leads somewhere on the
+/// internet as well, so at home every try would go to the railway's servers.
+struct RestingPortal: TrainProvider {
+    let portal: any TrainProvider
+    let memory: PortalMemory
+    let clock: @Sendable () -> Date
+
+    init(_ portal: any TrainProvider, memory: PortalMemory, clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.portal = portal
+        self.memory = memory
+        self.clock = clock
+    }
+
+    var name: String { portal.name }
+
+    func fetch() async throws -> TrainStatus {
+        let now = clock()
+        guard !memory.isPaused(at: now) else { throw ProviderError.missingResource("train") }
+        do {
+            let status = try await portal.fetch()
+            memory.succeeded(at: now)
+            return status
+        } catch {
+            // Another portal answered first and ended this probe: that says nothing about this one.
+            if !Task.isCancelled { memory.failed(at: now, isThere: error as? ProviderError == ICEPortal.noNumber) }
+            throw error
+        }
     }
 }
 
@@ -40,6 +81,10 @@ final class PortalMemory: @unchecked Sendable {
     private var notes: [String: String] = [:]
     private var failures = 0
     private var lastSuccess: Date?
+    /// How often the portal is asked before it's left alone: a Wi-Fi joined just now may not get through at once.
+    private let tries: Int
+
+    init(tries: Int = 1) { self.tries = tries }
 
     /// The answer from under `maxAge` seconds ago, or else a new one.
     func load(_ url: URL, maxAge: TimeInterval, now: Date, loader: DataLoader) async throws -> Data {
@@ -54,13 +99,17 @@ final class PortalMemory: @unchecked Sendable {
 
     /// No train in the answer, whatever came instead: an error, a timeout, nothing, a web page. The portal is left
     /// alone for a minute, then two, four, up to half an hour. Not after a gap in a trip that answered within the
-    /// last two minutes: that's the Wi-Fi, and asking again is how the trip comes back.
-    func failed(at now: Date) {
+    /// last two minutes: that's the Wi-Fi, and asking again is how the trip comes back. Once it has answered on this
+    /// network the Mac is on its train, and it's never left alone for longer than a minute. `isThere`: neither while
+    /// the portal answers and only has no train yet.
+    func failed(at now: Date, isThere: Bool = false) {
         lock.withLock {
             answers = [:]
             if let lastSuccess, now.timeIntervalSince(lastSuccess) < 120, now >= lastSuccess { return }
-            pauses["portal"] = now.addingTimeInterval(min(60 * pow(2, Double(min(failures, 5))), 30 * 60))
-            failures += 1
+            failures = isThere ? min(failures + 1, tries) : failures + 1
+            guard lastSuccess != nil || failures >= tries else { return }
+            let pause: TimeInterval = lastSuccess != nil || isThere ? 60 : min(60 * pow(2, Double(min(failures - tries, 5))), 30 * 60)
+            pauses["portal"] = now.addingTimeInterval(pause)
         }
     }
 
@@ -78,6 +127,14 @@ final class PortalMemory: @unchecked Sendable {
     subscript(note: String) -> String? {
         get { lock.withLock { notes[note] } }
         set { lock.withLock { notes[note] = newValue } }
+    }
+
+    /// Ends the pauses. That the portal answered on this network still counts.
+    func askAgain() {
+        lock.withLock {
+            pauses = [:]
+            failures = 0
+        }
     }
 
     func forget() {

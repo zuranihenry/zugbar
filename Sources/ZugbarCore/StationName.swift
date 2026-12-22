@@ -19,7 +19,7 @@ public enum StationName {
     }
 
     /// What the spellings of one station have in common; not for showing.
-    private static func comparable(_ name: String) -> String {
+    static func comparable(_ name: String) -> String {
         var result = tidy(name)
         // Berlin and Brandenburg: "S Südkreuz Bhf (Berlin)", "S+U Berlin Hauptbahnhof".
         result = replace(#"^(?:S\+U|S|U) (.+?) \((.+)\)$"#, in: result, with: "$2 $1")

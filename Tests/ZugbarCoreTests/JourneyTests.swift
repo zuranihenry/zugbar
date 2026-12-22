@@ -19,8 +19,8 @@ struct JourneyTests {
     var plan: JourneyPlan { JourneyPlan(trainName: "ICE 503", destinationStopID: "nbg") }
 
     func events(_ old: TrainStatus, _ new: TrainStatus, _ oldConnection: Connection? = nil, _ newConnection: Connection? = nil) -> [JourneyEvent] {
-        JourneyWatcher.events(old: old, oldTime: t0, oldConnection: oldConnection,
-                              new: new, newTime: t1, newConnection: newConnection, plan: plan)
+        JourneyWatcher.events(old: old, oldConnection: oldConnection,
+                              new: new, newConnection: newConnection, plan: plan)
     }
 
     @Test func delayAndTrackChanges() {
@@ -31,12 +31,6 @@ struct JourneyTests {
 
     @Test func smallDelayChangesAreIgnored() {
         #expect(events(status(arrivalDelay: 2, now: t0), status(arrivalDelay: 3, arrivalIn: 20, now: t1)).isEmpty)
-    }
-
-    @Test func arrivingSoonFiresOnce() {
-        let crossing = events(status(arrivalDelay: 0, arrivalIn: 5.5, now: t0), status(arrivalDelay: 0, arrivalIn: 4.5, now: t1))
-        #expect(crossing == [.arrivingSoon(stop: "Nürnberg Hbf", minutes: 5, track: "8")])
-        #expect(events(status(arrivalDelay: 0, arrivalIn: 4.5, now: t0), status(arrivalDelay: 0, arrivalIn: 3.5, now: t1)).isEmpty)
     }
 
     @Test func transferGetsTight() {
@@ -102,8 +96,8 @@ struct JourneyTests {
             return TrainStatus(provider: "Transitous", trainName: "ICE 503", stops: [stop])
         }
         let plan = JourneyPlan(trainName: "ICE 503", boardingStopID: "mid")
-        let changes = JourneyWatcher.events(old: start(0), oldTime: t0, oldConnection: nil,
-                                            new: start(10), newTime: t1, newConnection: nil, plan: plan)
+        let changes = JourneyWatcher.events(old: start(0), oldConnection: nil,
+                                            new: start(10), newConnection: nil, plan: plan)
         #expect(changes == [.delayChanged(stop: "Oberwald (Main) Hbf", from: 0, to: 10)])
     }
 
@@ -208,43 +202,9 @@ struct JourneySettingsTests {
         return TrainStatus(provider: "DB", trainName: "ICE 503", stops: [stop])
     }
 
-    func events(_ old: TrainStatus, _ new: TrainStatus, _ settings: NotificationSettings, after gap: TimeInterval = 60) -> [JourneyEvent] {
-        JourneyWatcher.events(old: old, oldTime: t0, oldConnection: nil, new: new, newTime: t0.addingTimeInterval(gap),
+    func events(_ old: TrainStatus, _ new: TrainStatus, _ settings: NotificationSettings) -> [JourneyEvent] {
+        JourneyWatcher.events(old: old, oldConnection: nil, new: new,
                               newConnection: nil, plan: JourneyPlan(trainName: "ICE 503", destinationStopID: "nbg"), settings: settings)
-    }
-
-    @Test func everyChosenReminderFires() {
-        var settings = NotificationSettings()
-        settings.arrivalReminders = [15, 5]
-        #expect(events(status(arrivalIn: 15.5, now: t0), status(arrivalIn: 14.5, now: t0.addingTimeInterval(60)), settings)
-            == [.arrivingSoon(stop: "Nürnberg Hbf", minutes: 15, track: "8")])
-        #expect(events(status(arrivalIn: 5.5, now: t0), status(arrivalIn: 4.5, now: t0.addingTimeInterval(60)), settings)
-            == [.arrivingSoon(stop: "Nürnberg Hbf", minutes: 5, track: "8")])
-        #expect(events(status(arrivalIn: 10.5, now: t0), status(arrivalIn: 9.5, now: t0.addingTimeInterval(60)), settings).isEmpty)
-    }
-
-    @Test func reminderAfterAGapSaysTheMinutesLeft() {
-        var settings = NotificationSettings()
-        settings.arrivalReminders = [15, 5]
-        let old = status(arrivalIn: 20, now: t0)
-        // Closed 20 minutes before arriving, opened again with 6 or 2 left.
-        let six = t0.addingTimeInterval(14 * 60), two = t0.addingTimeInterval(18 * 60)
-        #expect(events(old, status(arrivalIn: 6, now: six), settings, after: 14 * 60)
-            == [.arrivingSoon(stop: "Nürnberg Hbf", minutes: 6, track: "8")])
-        #expect(events(old, status(arrivalIn: 2, now: two), settings, after: 18 * 60)
-            == [.arrivingSoon(stop: "Nürnberg Hbf", minutes: 2, track: "8")])
-    }
-
-    @Test func departureReminderAfterAGap() {
-        let departing = { (minutes: Double, now: Date) -> TrainStatus in
-            let stop = Stop(id: "a", name: "A", scheduledDeparture: now.addingTimeInterval(minutes * 60), track: "1")
-            return TrainStatus(provider: "Transitous", trainName: "ICE 503", stops: [stop])
-        }
-        let later = t0.addingTimeInterval(14 * 60)
-        let changes = JourneyWatcher.events(old: departing(20, t0), oldTime: t0, oldConnection: nil,
-                                            new: departing(6, later), newTime: later, newConnection: nil,
-                                            plan: JourneyPlan(trainName: "ICE 503", boardingStopID: "a"))
-        #expect(changes == [.departingSoon(stop: "A", minutes: 6, track: "1")])
     }
 
     @Test func thresholdsAndToggles() {

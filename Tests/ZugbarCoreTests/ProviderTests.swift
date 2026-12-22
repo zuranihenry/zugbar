@@ -567,6 +567,68 @@ final class Tally: @unchecked Sendable {
     func add() { lock.withLock { value += 1 } }
 }
 
+struct RestingPortalTests {
+    private struct Portal: TrainProvider {
+        let name = "DB"
+        let answer: @Sendable () throws -> TrainStatus
+        func fetch() async throws -> TrainStatus { try answer() }
+    }
+
+    /// Asked every 15 s for `minutes`; when, in seconds.
+    private func asked(minutes: Int, looksAgain: Int? = nil, answers: @escaping @Sendable (Int) -> Bool) async -> [Int] {
+        await asked(minutes: minutes, looksAgain: looksAgain) { second in
+            guard answers(second) else { throw URLError(.timedOut) }
+            return TrainStatus(provider: "DB")
+        }
+    }
+
+    private func asked(minutes: Int, looksAgain: Int? = nil, answer: @escaping @Sendable (Int) throws -> TrainStatus) async -> [Int] {
+        let memory = PortalMemory(tries: 4)
+        var asked: [Int] = []
+        for second in stride(from: 0, through: minutes * 60, by: 15) {
+            if second == looksAgain { memory.askAgain() }
+            let tally = Tally()
+            let portal = Portal {
+                tally.add()
+                return try answer(second)
+            }
+            // A new provider each time, as the app makes them.
+            let resting = RestingPortal(portal, memory: memory, clock: { Date(timeIntervalSince1970: Double(second)) })
+            _ = try? await resting.fetch()
+            if tally.count > 0 { asked.append(second) }
+        }
+        return asked
+    }
+
+    @Test func leftAloneLongerAndLongerWhereItNeverAnswers() async {
+        #expect(await asked(minutes: 12) { _ in false } == [0, 15, 30, 45, 105, 225, 465])
+    }
+
+    /// At its first station the portal answers long before its train has a number.
+    @Test func askedOnceAMinuteUntilTheTrainHasItsNumber() async {
+        let answer: @Sendable (Int) throws -> TrainStatus = { second in
+            let number = second < 16 * 60 ? "0" : "4711"
+            return try ICEPortal.parse(status: Data(#"{"gpsStatus":"VALID","speed":0,"trainType":"ICE","vzn":\#(number)}"#.utf8), trip: nil)
+        }
+        let times = await asked(minutes: 17, answer: answer)
+        #expect(Array(times.prefix(7)) == [0, 15, 30, 45, 105, 165, 225])
+        #expect(times.first { $0 >= 16 * 60 }.map { $0 <= 17 * 60 } == true)
+        // The panel was opened.
+        #expect(await asked(minutes: 3, looksAgain: 75, answer: answer).contains(75))
+        // Somebody else's answer, as at home.
+        #expect(await asked(minutes: 12) { _ in try ICEPortal.parse(status: Data("{}".utf8), trip: nil) } == [0, 15, 30, 45, 105, 225, 465])
+        #expect(await asked(minutes: 12) { _ in try ICEPortal.parse(status: Data(), trip: Data()) } == [0, 15, 30, 45, 105, 225, 465])
+    }
+
+    /// Silent from the third minute to the 20th, with the panel opened meanwhile or not.
+    @Test(arguments: [nil, 6 * 60] as [Int?]) func askedAtLeastOnceAMinuteOnItsTrain(looksAgain: Int?) async {
+        let times = await asked(minutes: 30, looksAgain: looksAgain) { $0 <= 120 || $0 >= 20 * 60 }
+        let gaps: [Int] = zip(times.dropFirst(), times).map { $0 - $1 }
+        #expect((gaps.max() ?? .max) <= 60)
+        #expect(times.first { $0 >= 20 * 60 } == 20 * 60)
+    }
+}
+
 struct DetectionTests {
     @Test func onlyTheReachablePortalAnswers() async {
         let loader: DataLoader = { url in

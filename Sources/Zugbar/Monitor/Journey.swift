@@ -7,8 +7,8 @@ import ZugbarCore
 @MainActor
 @Observable
 final class Journey {
-    var plan: JourneyPlan? = Journey.load(JourneyPlan.self, key: "journeyPlan") {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(plan), forKey: "journeyPlan") }
+    var plan: JourneyPlan? = Journey.savedPlan() {
+        didSet { if savesPlan { savePlan() } }
     }
     var notificationSettings = Journey.load(NotificationSettings.self, key: "notificationSettings") ?? NotificationSettings() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(notificationSettings), forKey: "notificationSettings") }
@@ -18,19 +18,24 @@ final class Journey {
     let seatEditor = SeatEditor()
 
     /// The status notifications compare the next one with.
-    @ObservationIgnored var lastSnapshot: (status: TrainStatus, time: Date, connection: Connection?)? {
+    @ObservationIgnored var lastSnapshot: (status: TrainStatus, connection: Connection?)? {
         didSet {
             // Another train or plan: start over with what was notified.
             if lastSnapshot == nil {
                 notifiedDelays = [:]
-                sentReminders = []
+                reminders = JourneyReminders()
             }
         }
     }
     /// The delay last notified per stop and connection; see JourneyWatcher.
     @ObservationIgnored private var notifiedDelays: [String: Int] = [:]
-    /// Reminders already sent, so a delay or a source switch crossing the same mark again doesn't repeat them.
-    @ObservationIgnored private var sentReminders: Set<String> = []
+    @ObservationIgnored private var reminders = JourneyReminders()
+    /// The plan for the train the user is on, or waits for, with what was notified about it, while the portal of another
+    /// one answers: maybe only the one across the platform. What's saved stays as it is.
+    @ObservationIgnored private var aside: (
+        plan: JourneyPlan?, snapshot: (status: TrainStatus, connection: Connection?)?, delays: [String: Int], reminders: JourneyReminders
+    )?
+    @ObservationIgnored private var savesPlan = true
     @ObservationIgnored private var connectionRefreshed: Date?
     /// When a shared connection's trips are looked for next.
     @ObservationIgnored private var sharedRetry: Date?
@@ -102,7 +107,8 @@ final class Journey {
         self.plan = plan
         sharedRetry = nil
         planSet()
-        lastSnapshot = status().map { ($0, now(), plan.connection) }
+        lastSnapshot = status().map { ($0, plan.connection) }
+        reminders.planned()
         refreshCoaches()
     }
 
@@ -178,6 +184,41 @@ final class Journey {
 
     func clear() { plan = nil }
 
+    private static func savedPlan() -> JourneyPlan? {
+        guard let plan = load(JourneyPlan.self, key: "journeyPlan"), !plan.isOver(at: Date()) else { return nil }
+        return plan
+    }
+
+    private func savePlan() { UserDefaults.standard.set(try? JSONEncoder().encode(plan), forKey: "journeyPlan") }
+
+    var planAside: JourneyPlan? { aside?.plan }
+
+    func putAside() {
+        aside = (plan, lastSnapshot, notifiedDelays, reminders)
+        savesPlan = false
+        plan = nil
+        savesPlan = true
+        lastSnapshot = nil
+    }
+
+    /// Back to the plan put aside, unless there's a new one.
+    func takeBack() {
+        guard let aside else { return }
+        self.aside = nil
+        guard plan == nil else { return }
+        plan = aside.plan
+        lastSnapshot = aside.snapshot
+        notifiedDelays = aside.delays
+        reminders = aside.reminders
+    }
+
+    /// The user is on the other train.
+    func forgetAside() {
+        guard aside != nil else { return }
+        aside = nil
+        savePlan()
+    }
+
     /// Changes the plan for the train shown; an empty plan is dropped.
     func update(_ change: (inout JourneyPlan) -> Void) {
         let status = status()
@@ -185,11 +226,13 @@ final class Journey {
         var updated = plan ?? JourneyPlan(trainName: trainName)
         change(&updated)
         updated.updated = now()
+        if let status { updated.noteArrival(in: status) }
         let isEmpty = updated.boardingStopID == nil && updated.destinationStopID == nil && updated.connection == nil
             && updated.pendingBoarding == nil && updated.pendingDestination == nil && updated.seat == nil
         plan = isEmpty ? nil : updated
         if !isEmpty { planSet() }
-        lastSnapshot = status.map { ($0, now(), plan?.connection) }
+        lastSnapshot = status.map { ($0, plan?.connection) }
+        reminders.planned()
     }
 
     /// Keeps the plan in step with a new status of the followed train: dropped for another train, stops matched
@@ -199,32 +242,46 @@ final class Journey {
         // A portal briefly reporting no train name shouldn't throw away the plan, nor should
         // another spelling of the same train ("ICE1356", "ICE 1356").
         guard let plan, let name = newStatus.trainName else { return }
-        if !TrainName.same(plan.trainName, name) {
+        if !TrainName.same(plan.trainName, name) || plan.isOver(at: now()) {
             self.plan = nil
+            lastSnapshot = nil
         } else {
             var updated = plan.resolved(in: newStatus)
-            if let old = previous ?? lastSnapshot?.status { updated = updated.remapped(from: old, to: newStatus) }
+            // Shown until now may have been another train, e.g. the one across the platform.
+            let shown = previous.flatMap { $0.trainName.map { TrainName.same($0, name) } == true ? $0 : nil }
+            if let old = shown ?? lastSnapshot?.status { updated = updated.remapped(from: old, to: newStatus) }
+            updated.noteArrival(in: newStatus)
             if onBoard { updated.noteOnBoard(at: now()) }
             if updated != plan { self.plan = updated }
         }
     }
 
     func notifyChanges(to newStatus: TrainStatus, strings: Strings) {
-        defer { lastSnapshot = (newStatus, Date(), plan?.connection) }
-        guard var plan, let last = lastSnapshot, last.status.trainName == newStatus.trainName else { return }
-        let events = plan.withoutRepeatedWarnings(JourneyWatcher.events(
-            old: last.status, oldTime: last.time, oldConnection: last.connection,
-            new: newStatus, newTime: Date(), newConnection: plan.connection, plan: plan,
-            settings: notificationSettings, delays: &notifiedDelays
-        )).filter { event in
-            switch event {
-            case .arrivingSoon(let stop, let minutes, _): sentReminders.insert("arrival:\(stop):\(minutes)").inserted
-            case .departingSoon(let stop, let minutes, _): sentReminders.insert("departure:\(stop):\(minutes)").inserted
-            default: true
-            }
+        defer { lastSnapshot = (newStatus, plan?.connection) }
+        guard var plan else { return }
+        var events: [JourneyEvent]
+        if let last = lastSnapshot {
+            guard last.status.trainName == newStatus.trainName else { return }
+            events = JourneyWatcher.events(
+                old: last.status, oldConnection: last.connection, new: newStatus, newConnection: plan.connection, plan: plan,
+                settings: notificationSettings, delays: &notifiedDelays
+            )
+        } else {
+            events = JourneyWatcher.events(first: newStatus, plan: plan)
         }
+        events = plan.withoutRepeatedWarnings(events)
         if plan != self.plan { self.plan = plan }
-        let destination = newStatus.stops.first { $0.id == plan.destinationStopID }
+        post(events, of: newStatus, plan: plan, strings: strings)
+    }
+
+    /// Reminds of getting on and off once it's time, also while the train sends nothing.
+    func remind(strings: Strings) {
+        guard let plan, let status = lastSnapshot?.status else { return }
+        post(reminders.due(status, plan: plan, settings: notificationSettings, at: now()), of: status, plan: plan, strings: strings)
+    }
+
+    private func post(_ events: [JourneyEvent], of status: TrainStatus, plan: JourneyPlan, strings: Strings) {
+        let destination = status.stops.first { $0.id == plan.destinationStopID }
         for event in events {
             var (title, body) = strings.notification(event)
             if let connection = plan.connection, let destination {

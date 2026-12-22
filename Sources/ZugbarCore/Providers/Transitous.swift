@@ -11,18 +11,22 @@ public actor Transitous: TrainProvider {
     private let query: String?
     private var tripID: String?
     private var betterNames: [String: String] = [:]
+    /// The user chose the train themselves; see `Handover.arrivalGrace`.
+    private let isChosen: Bool
     private let loader: DataLoader
 
     /// Searches running long-distance trains, e.g. "ICE 123", "ice123" or "123".
-    public init(query: String, loader: @escaping DataLoader = URLSession.transitous.loader) {
+    public init(query: String, isChosen: Bool = false, loader: @escaping DataLoader = URLSession.transitous.loader) {
         self.label = query
         self.query = query
+        self.isChosen = isChosen
         self.loader = loader
     }
 
-    public init(tripID: String, label: String, loader: @escaping DataLoader = URLSession.transitous.loader) {
+    public init(tripID: String, label: String, isChosen: Bool = false, loader: @escaping DataLoader = URLSession.transitous.loader) {
         self.label = label
         self.query = nil
+        self.isChosen = isChosen
         self.tripID = tripID
         self.loader = loader
     }
@@ -86,11 +90,12 @@ public actor Transitous: TrainProvider {
         // A train cut short may end at one of those stops.
         if let end = Self.cutShortEnd(of: status.stops) { status.destination = end }
 
-        if let end = status.stops.last?.arrival, now > end.addingTimeInterval(15 * 60) {
+        let grace: TimeInterval = Handover.arrivalGrace(for: status, isChosen: isChosen)
+        if let end = status.stops.last?.arrival, now > end.addingTimeInterval(grace) {
             if let query { await Self.found.ended(query, at: now) }
             throw LookupError.tripEnded
         }
-        if let query { await Self.found.store(query, tripID: tripID, until: (status.stops.last?.arrival ?? now).addingTimeInterval(15 * 60)) }
+        if let query { await Self.found.store(query, tripID: tripID, until: (status.stops.last?.arrival ?? now).addingTimeInterval(grace)) }
         return status
     }
 
@@ -195,11 +200,16 @@ public actor Transitous: TrainProvider {
         let ambiguous: Bool
     }
 
+    /// Whether a bare number may stand for a train of that name: abroad others run under the same numbers.
+    static func isLongDistance(_ name: String) -> Bool {
+        let name = normalize(name)
+        return ["ICE", "IC", "EC", "ECE", "RJ", "RJX", "NJ", "EN", "TGV", "FLX"].contains { name.hasPrefix($0) }
+    }
+
     static func matchTrip(in data: Data, query: String) throws -> TripMatch? {
         let segments = try JSONDecoder().decode([MapSegment].self, from: data)
         let wanted = normalize(query)
         let numberOnly = wanted.allSatisfy(\.isNumber)
-        let longDistance = ["ICE", "IC", "EC", "ECE", "RJ", "RJX", "NJ", "EN", "TGV", "FLX"]
 
         let candidates = segments
             .filter { $0.mode != "AIRPLANE" && $0.mode != "BUS" && $0.mode != "COACH" }
@@ -209,7 +219,7 @@ public actor Transitous: TrainProvider {
                 return numberOnly ? name.drop(while: \.isLetter) == wanted : name == wanted
             }
         // Two feeds can list the same train; the copy with live data is the one worth following.
-        let isLongDistance = { (trip: TripRef) in longDistance.contains { normalize(trip.displayName ?? "").hasPrefix($0) } }
+        let isLongDistance = { (trip: TripRef) in Self.isLongDistance(trip.displayName ?? "") }
         let ranked = candidates.enumerated().sorted { a, b in
             let rank = { (c: (trip: TripRef, realTime: Bool)) in (isLongDistance(c.trip) ? 0 : 2) + (c.realTime ? 0 : 1) }
             return (rank(a.element), a.offset) < (rank(b.element), b.offset)

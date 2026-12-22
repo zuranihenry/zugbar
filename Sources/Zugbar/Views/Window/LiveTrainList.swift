@@ -45,8 +45,8 @@ struct LiveTrainList: View {
         .task {
             // Megabytes a refresh would be too much; it's a few hundred kilobytes, and only while this page is open.
             while !Task.isCancelled {
-                monitor.picker.loadLiveTrains(olderThan: 150)
-                try? await Task.sleep(for: .seconds(160))
+                await monitor.picker.loadLiveTrains(olderThan: 150)?.value
+                try? await Task.sleep(for: .seconds(monitor.picker.liveTrainsPause))
             }
         }
         .onChange(of: monitor.picker.liveTrains) { _, trains in

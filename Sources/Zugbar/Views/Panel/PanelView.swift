@@ -35,7 +35,10 @@ struct PanelView: View {
         }
         .frame(width: Self.width)
         .modifier(ClassicBackground())
-        .onAppear { monitor.refreshNotificationPermission() }
+        .onAppear {
+            monitor.refreshNotificationPermission()
+            monitor.lookAgain()
+        }
     }
 
     private func overMap(_ status: TrainStatus, _ situation: Situation) -> some View {

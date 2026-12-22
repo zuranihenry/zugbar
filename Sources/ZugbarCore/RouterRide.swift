@@ -33,6 +33,10 @@ public struct RouterRide: Sendable {
     public private(set) var rejected: Set<String> = []
     private var nextSearch: Date?
     private var searchDelay: TimeInterval = 15
+    private var failedSearches = Backoff(first: 15, longest: 120)
+    /// The longest wait between two searches in vain.
+    private static let longDelay: TimeInterval = 15 * 60
+    private var standsSince: Date?
     private var misses = 0
     private var lookupFailures = 0
     private var stops = StopCheck()
@@ -65,6 +69,13 @@ public struct RouterRide: Sendable {
         fixReceived = now
         failures = 0
         pickUntil = nil
+        if fix.speed >= 5 {
+            // After a station another train may be the one, or the live times have caught up with this one.
+            if let standsSince, now.timeIntervalSince(standsSince) >= 45 { nextSearch = nil }
+            standsSince = nil
+        } else if standsSince == nil {
+            standsSince = now
+        }
         // Bearing between fixes at least 50 m apart, so jitter while standing doesn't turn the train around.
         if let from = headingFrom {
             if from.distance(to: fix.coordinate) >= 0.05 {
@@ -91,19 +102,24 @@ public struct RouterRide: Sendable {
         rejected = []
         resetSearch()
         if pick != nil {
-            if let followDeadline { pickUntil = followDeadline } else { pick = nil }
+            pickUntil = followDeadline ?? pickUntil
+            if pickUntil == nil { pick = nil }
         }
     }
 
     /// The pick updated online; `deadline` is when following it would end without the router.
-    public mutating func followed(until deadline: Date) { followDeadline = deadline }
+    public mutating func followed(until deadline: Date) {
+        followDeadline = deadline
+        if pickUntil != nil { pickUntil = deadline }
+    }
 
     /// Joining a network may mean another train: start over, but keep following the pick until it's shown wrong.
     public mutating func joinedNetwork() {
-        let (pick, pickUntil) = (self.pick, self.pickUntil)
+        let (pick, pickUntil, followDeadline) = (self.pick, self.pickUntil, self.followDeadline)
         self = RouterRide()
         self.pick = pick
         self.pickUntil = pickUntil
+        self.followDeadline = followDeadline
     }
 
     /// Whether to look for the train now: moving with a fresh fix, nothing picked, and not too soon after a miss.
@@ -112,12 +128,20 @@ public struct RouterRide: Sendable {
         return nextSearch.map { now >= $0 } ?? true
     }
 
-    /// Backs off after a search that found nothing: 15 s, doubling up to 2 minutes.
-    public mutating func searched(found: Bool, at now: Date) {
+    /// Backs off after a search that found nothing: 15 s, doubling to 2 minutes, then a quarter of an hour; with
+    /// `savesData` right away.
+    public mutating func searched(found: Bool, at now: Date, savesData: Bool = false) {
         if found { resetSearch(); return }
-        nextSearch = now.addingTimeInterval(searchDelay)
-        searchDelay = min(searchDelay * 2, 120)
+        failedSearches.succeeded()
+        nextSearch = now.addingTimeInterval(savesData ? Self.longDelay : searchDelay)
+        searchDelay = searchDelay >= 120 ? Self.longDelay : searchDelay * 2
     }
+
+    /// The search didn't get through, which says nothing about the trains here and costs little: again soon.
+    public mutating func searchFailed(at now: Date) { nextSearch = now.addingTimeInterval(failedSearches.failed()) }
+
+    /// The user looks at the app, so searching is worth it again.
+    public mutating func lookAgain() { resetSearch() }
 
     public mutating func picked(_ pick: Pick) {
         self.pick = pick
@@ -128,9 +152,17 @@ public struct RouterRide: Sendable {
         stops = StopCheck()
     }
 
-    /// The pick to follow, if any: after the router went away, only until its deadline.
-    public mutating func pickToFollow(at now: Date) -> Pick? {
-        if let pickUntil, now >= pickUntil {
+    /// Back to the pick after the portal of another train led for a while. Its router may be gone by now and there may
+    /// be no network yet to look it up: it's kept until `deadline` all the same.
+    public mutating func tookBack(_ pick: Pick, until deadline: Date) {
+        picked(pick)
+        pickUntil = deadline
+    }
+
+    /// The pick to follow, if any: after the router went away, only until its deadline. `isChangeDue`: the user changes
+    /// from it, so it's still to be seen whether it got there, e.g. after the lid was closed.
+    public mutating func pickToFollow(at now: Date, isChangeDue: Bool = false) -> Pick? {
+        if let pickUntil, now >= pickUntil, !isChangeDue {
             pick = nil
             self.pickUntil = nil
         }
@@ -188,6 +220,7 @@ public struct RouterRide: Sendable {
     private mutating func resetSearch() {
         nextSearch = nil
         searchDelay = 15
+        failedSearches.succeeded()
     }
 }
 

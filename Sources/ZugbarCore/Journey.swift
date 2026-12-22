@@ -18,6 +18,10 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     /// The worst transfer state already notified for the current connection. Optional so plans saved
     /// by older versions still load.
     var warnedTransferLevel: Int?
+    /// Whether it was said that the train is cancelled. Live data that comes and goes doesn't make it news again.
+    var warnedCancelled: Bool?
+    /// The stops, by name, of which it was said that the train leaves them out; for the same reason.
+    var warnedStops: [String]?
     /// Stops carried over from the previous train's connection, by name, until this train's stop list is known.
     public var pendingBoarding: String?
     public var pendingDestination: String?
@@ -31,6 +35,14 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     public var plannedArrival: Date?
     /// When the user was last seen on board on this journey, by a train's portal or its router's GPS.
     public var boarded: Date?
+    /// When the train followed now gets the user to where they get off, or in at its last stop: a replacement can be
+    /// hours after `plannedArrival`.
+    public var trainArrival: Date?
+    /// The same by the timetable, to tell the train from another one of its line.
+    var scheduledTrainArrival: Date?
+    /// Where that is, and the stop the user gets on at, by name: the train's portal and Transitous give them different IDs.
+    var arrivalStation: String?
+    var boardingStation: String?
 
     /// The trains still to change to, in order: the connection and those after it.
     public var route: [Connection] {
@@ -55,6 +67,40 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
         if boarded.map({ now.timeIntervalSince($0) >= 10 * 60 }) ?? true { boarded = now }
     }
 
+    /// Notes when and where the train gets in, as `status` of it has it.
+    public mutating func noteArrival(in status: TrainStatus) {
+        let destination = status.stops.first { $0.id == destinationStopID }
+        trainArrival = destination?.arrival ?? status.stops.last?.arrival ?? trainArrival
+        if let boarding = status.stops.first(where: { $0.id == boardingStopID }) { boardingStation = boarding.name }
+        // A destination that isn't listed there is still where the user gets off.
+        if let stop = destination ?? (destinationStopID == nil ? status.stops.last : nil) {
+            arrivalStation = stop.name
+            scheduledTrainArrival = stop.scheduledArrival ?? stop.scheduledDeparture
+        }
+    }
+
+    /// Whether the user rides the train themselves, rather than waiting for someone on it: they said so, `chosen`, or
+    /// where they get on or what they change to, or were seen on it.
+    public func isRidden(at now: Date, chosen: Situation? = nil) -> Bool {
+        if chosen == .onBoard || chosen == .pickUp { return chosen == .onBoard }
+        return boardingStopID != nil || connection != nil || boarded.map { now.timeIntervalSince($0) < 12 * 60 * 60 } == true
+    }
+
+    /// Whether it's of a ride long over: the same train runs again another day, and nothing of this one is meant for it.
+    public func isOver(at now: Date) -> Bool {
+        if isRecent(at: now) { return false }
+        if let end = [route.last?.finalArrival, plannedArrival, trainArrival, boarded].compactMap({ $0 }).max() {
+            return now.timeIntervalSince(end) > 6 * 60 * 60
+        }
+        return updated.map { now.timeIntervalSince($0) > 18 * 60 * 60 } ?? false
+    }
+
+    /// Whether the train is in where the user got off, and there's nothing to change to: the next train they take, also
+    /// one of the same line, has nothing to do with it.
+    public func isDone(at now: Date) -> Bool {
+        connection == nil && trainArrival.map { now.timeIntervalSince($0) > 15 * 60 } == true
+    }
+
     /// Set within the last six hours, so it's about the trip the user is on now.
     public func isRecent(at now: Date) -> Bool {
         updated.map { now.timeIntervalSince($0) < 6 * 60 * 60 } ?? false
@@ -72,6 +118,15 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     /// Comfortable again after "at risk" or "cancelled" is an all-clear, sent once, and later warnings count anew.
     public mutating func withoutRepeatedWarnings(_ events: [JourneyEvent]) -> [JourneyEvent] {
         events.filter { event in
+            if case .trainCancelled = event {
+                defer { warnedCancelled = true }
+                return warnedCancelled != true
+            }
+            if case .stopCancelled(let stop) = event {
+                guard warnedStops?.contains(stop) != true else { return false }
+                warnedStops = (warnedStops ?? []) + [stop]
+                return true
+            }
             guard case .transferChanged(_, let transfer) = event else { return true }
             if transfer.severity == 0 {
                 // Not after just "tight": the change was never in doubt, and that's where a delay swings back and forth.
@@ -209,6 +264,8 @@ public enum JourneyEvent: Equatable, Sendable {
     case departingSoon(stop: String, minutes: Int, track: String?)
     /// The train no longer stops at the user's boarding stop or destination.
     case stopCancelled(stop: String)
+    /// It doesn't run at all.
+    case trainCancelled(name: String)
     case delayChanged(stop: String, from: Int, to: Int)
     case trackChanged(stop: String, from: String, to: String)
     case connectionDelayChanged(name: String, from: Int, to: Int)
@@ -226,30 +283,41 @@ extension JourneyEvent {
         case .connectionDelayChanged(let name, _, _): "connectionDelay:" + name
         case .connectionTrackChanged(let name, _, _): "connectionTrack:" + name
         case .transferChanged(let name, _): "transfer:" + name
-        case .arrivingSoon, .departingSoon, .stopCancelled: nil
+        case .arrivingSoon, .departingSoon, .stopCancelled, .trainCancelled: nil
         }
     }
 }
 
-/// Compares two snapshots of a followed train and reports what's worth a notification.
+/// Compares two snapshots of a followed train and reports what's worth a notification. What goes by the clock is up to
+/// `JourneyReminders`.
 public enum JourneyWatcher {
     public static func events(
-        old: TrainStatus, oldTime: Date, oldConnection: Connection?,
-        new: TrainStatus, newTime: Date, newConnection: Connection?,
+        old: TrainStatus, oldConnection: Connection?,
+        new: TrainStatus, newConnection: Connection?,
         plan: JourneyPlan, settings: NotificationSettings = NotificationSettings()
     ) -> [JourneyEvent] {
         var delays: [String: Int] = [:]
-        return events(old: old, oldTime: oldTime, oldConnection: oldConnection, new: new, newTime: newTime,
+        return events(old: old, oldConnection: oldConnection, new: new,
                       newConnection: newConnection, plan: plan, settings: settings, delays: &delays)
+    }
+
+    /// The first look at a train: only that it's cancelled, or doesn't stop there, is news, where the user still wants
+    /// to get on or off.
+    public static func events(first status: TrainStatus, plan: JourneyPlan) -> [JourneyEvent] {
+        let planned = status.stops.filter { !$0.passed && ($0.id == plan.boardingStopID || $0.id == plan.destinationStopID) }
+        if status.isCancelled { return planned.isEmpty ? [] : [.trainCancelled(name: status.trainName ?? plan.trainName)] }
+        return planned.filter(\.cancelled).map { .stopCancelled(stop: $0.name) }
     }
 
     /// `delays` holds the delay last notified per stop and connection, so one growing a minute at a time is
     /// noticed once it has changed by the threshold, not only when it jumps between two updates.
     public static func events(
-        old: TrainStatus, oldTime: Date, oldConnection: Connection?,
-        new: TrainStatus, newTime: Date, newConnection: Connection?,
+        old: TrainStatus, oldConnection: Connection?,
+        new: TrainStatus, newConnection: Connection?,
         plan: JourneyPlan, settings: NotificationSettings = NotificationSettings(), delays: inout [String: Int]
     ) -> [JourneyEvent] {
+        // Once for the train, not for each stop, and nothing about a change nobody gets to.
+        if new.isCancelled { return old.isCancelled ? [] : events(first: new, plan: plan) }
         var events: [JourneyEvent] = []
 
         func stop(_ id: String?, in status: TrainStatus) -> Stop? {
@@ -269,21 +337,10 @@ public enum JourneyWatcher {
         // Before boarding: departure delay and track at the boarding stop.
         if let before = previous(plan.boardingStopID), let after = stop(plan.boardingStopID, in: new), !after.passed {
             events += changes(before: before, after: after, departure: true, settings: settings, delays: &delays)
-            if !after.cancelled, let oldDeparture = before.departure, let newDeparture = after.departure, newDeparture > newTime,
-               let minutes = crossedReminder(settings.departureReminders, old: oldDeparture.timeIntervalSince(oldTime),
-                                             new: newDeparture.timeIntervalSince(newTime)) {
-                events.append(.departingSoon(stop: after.name, minutes: minutes, track: after.track))
-            }
         }
 
         if let before = previous(plan.destinationStopID), let after = stop(plan.destinationStopID, in: new), !after.passed {
             events += changes(before: before, after: after, departure: false, settings: settings, delays: &delays)
-
-            if !after.cancelled, let oldArrival = before.arrival, let newArrival = after.arrival, newArrival > newTime,
-               let minutes = crossedReminder(settings.arrivalReminders, old: oldArrival.timeIntervalSince(oldTime),
-                                             new: newArrival.timeIntervalSince(newTime)) {
-                events.append(.arrivingSoon(stop: after.name, minutes: minutes, track: after.track))
-            }
 
             if settings.connectionAlerts, let oldConnection, let newConnection, oldConnection.tripID == newConnection.tripID {
                 let key = "connection:" + newConnection.tripID
@@ -300,25 +357,13 @@ public enum JourneyWatcher {
                 }
                 let oldSeverity = oldConnection.transfer(after: before.arrival)?.severity ?? 0
                 // Worse than before, or comfortable again, e.g. because the connection waits.
-                if let newTransfer = newConnection.transfer(after: after.arrival),
+                if let newTransfer = newConnection.transfer(after: after.cancelled ? nil : after.arrival),
                    newTransfer.severity > oldSeverity || newTransfer.severity == 0 && oldSeverity > 0 {
                     events.append(.transferChanged(name: newConnection.name, newTransfer))
                 }
             }
         }
         return events
-    }
-
-    /// The reminder whose threshold was crossed between two updates, given the seconds left then and now.
-    /// When several were crossed at once, only the closest one is reported. After a gap (sleep, an outage)
-    /// the mark may be long past, so the minutes actually left are reported instead.
-    private static func crossedReminder(_ reminders: Set<Int>, old: TimeInterval, new: TimeInterval) -> Int? {
-        guard let minutes = reminders.sorted().first(where: { minutes in
-            let threshold = TimeInterval(minutes * 60)
-            return old > threshold && new <= threshold
-        }) else { return nil }
-        // Within a poll of the mark it stays the chosen value, which the app also uses to send each reminder once.
-        return new < TimeInterval(minutes * 60 - 60) ? Int((new / 60).rounded(.up)) : minutes
     }
 
     private static func changes(before: Stop, after: Stop, departure: Bool, settings: NotificationSettings,
@@ -460,6 +505,9 @@ extension TransitousClient {
 }
 
 extension TrainStatus {
+    /// It doesn't run at all, as opposed to leaving out some stops.
+    public var isCancelled: Bool { !stops.isEmpty && stops.allSatisfy(\.cancelled) }
+
     /// The stop the user gets on at, while waiting there for this train followed online. Until three minutes after
     /// its expected departure: the live times can lag the real train.
     public func waitingStop(_ id: String?, at now: Date) -> Stop? {

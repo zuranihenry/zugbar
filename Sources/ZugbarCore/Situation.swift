@@ -25,7 +25,8 @@ public enum Situation: String, Codable, CodingKeyRepresentable, CaseIterable, Se
         guard let status else { return .planning }
         if status.waitingStop(plan?.boardingStopID, at: now) != nil { return .waiting }
         let destination = status.stops.first { $0.id == plan?.destinationStopID }
-        if let destination, let connection = plan?.connection, let due = arrival ?? destination.arrival,
+        // One the train doesn't get to is no place to change.
+        if let destination, !destination.cancelled, let connection = plan?.connection, let due = arrival ?? destination.arrival,
            due.timeIntervalSince(now) <= transferLead,
            // Long gone, e.g. missed while following the train further: not the next thing to do any more.
            (connection.departure ?? due) > now.addingTimeInterval(-10 * 60) {
@@ -34,10 +35,7 @@ public enum Situation: String, Codable, CodingKeyRepresentable, CaseIterable, Se
         if onBoard { return .onBoard }
         if chosen == .onBoard || chosen == .pickUp { return chosen ?? .onBoard }
         guard destination != nil, let plan else { return .onBoard }
-        // Someone who said where they get on, or what they change to, rides the train themselves.
-        let rides = plan.boardingStopID != nil || plan.connection != nil
-            || plan.boarded.map { now.timeIntervalSince($0) < 12 * 60 * 60 } == true
-        return rides ? .onBoard : .pickUp
+        return plan.isRidden(at: now) ? .onBoard : .pickUp
     }
 }
 

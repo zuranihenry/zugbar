@@ -480,6 +480,8 @@ struct Strings {
             return (t("Departs \(stop) in \(minutes) min", "Abfahrt in \(stop) in \(minutes) Min."), trackText(track))
         case .stopCancelled(let stop):
             return (t("No stop at \(stop)", "Kein Halt in \(stop)"), t("The train no longer stops there.", "Der Zug hält dort nicht mehr."))
+        case .trainCancelled(let name):
+            return (t("\(name) is cancelled", "\(name) fällt aus"), nil)
         case .delayChanged(let stop, let from, let to):
             return (t("\(stop): now \(signed(to)) min", "\(stop): jetzt \(signed(to)) Min."), t("Was \(signed(from)) min", "Vorher \(signed(from)) Min."))
         case .trackChanged(let stop, let from, let to):

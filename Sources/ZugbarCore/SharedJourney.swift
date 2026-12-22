@@ -236,7 +236,7 @@ extension TransitousClient {
               let station = try await stations(matching: connection.station).first
         else { return nil }
         // Trains only, and just the minutes around it: train Wi-Fi may be capped.
-        let departures = try await departures(from: station, at: time.addingTimeInterval(-2 * 60), count: 30, railOnly: true)
+        let departures = try await departures(from: station, at: time.addingTimeInterval(-2 * 60), count: 30)
         return Handover.departure(for: connection, in: departures)
     }
 }

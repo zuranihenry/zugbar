@@ -7,6 +7,15 @@ public enum Handover {
     public enum Target: Equatable, Sendable {
         case name(String)
         case trip(id: String, label: String)
+
+        /// A train chosen by its name is meant for that day: by the next one, it's not the one that was meant.
+        /// A trip runs only once. `chosen` is nil from before that was kept. With a `plan` for it, e.g. from a shared
+        /// connection for the day after, it's meant as long as that is.
+        public func isOver(chosen: Date?, plan: JourneyPlan?, now: Date) -> Bool {
+            guard case .name(let name) = self, let chosen else { return false }
+            if let plan, TrainName.same(plan.trainName, name), !plan.isOver(at: now) { return false }
+            return now.timeIntervalSince(chosen) > 18 * 60 * 60
+        }
     }
 
     /// Whether the followed train has reached the plan's destination, so the connection is next.
@@ -47,6 +56,39 @@ public enum Handover {
         return arrival.addingTimeInterval(grace) <= now
     }
 
+    /// How long after the destination the train the user rides is still followed online. One they chose themselves may
+    /// be known by the timetable alone, and well late.
+    public static func arrivalGrace(for status: TrainStatus, isChosen: Bool) -> TimeInterval {
+        isChosen && status.hasLiveData == false ? 60 * 60 : 15 * 60
+    }
+
+    /// Whether the train was only `chosen` once it had been at the plan's destination: to see how it goes on from there.
+    public static func isChosenAfterArrival(_ chosen: Date?, plan: JourneyPlan?, status: TrainStatus) -> Bool {
+        guard let chosen, let plan, let destination = destination(of: plan, in: status),
+              let arrival = destination.arrival ?? destination.departure
+        else { return false }
+        // Changed to it only then, e.g. with the laptop opened after the journey: the user didn't choose it.
+        if let updated = plan.updated, updated > arrival { return false }
+        return chosen > arrival
+    }
+
+    /// Whether the train newly followed, `status`, is another one than that of `plan`, though named the same, and the ride
+    /// planned is over: e.g. the way back on an S-Bahn line. Where they got off then isn't where they want to now. By the
+    /// timetable, as the train may be chosen again because it's late.
+    public static func isNewRide(_ status: TrainStatus, plan: JourneyPlan?, now: Date) -> Bool {
+        guard let plan, plan.connection == nil, let name = status.trainName, TrainName.same(name, plan.trainName) else { return false }
+        guard let station = plan.arrivalStation, let planned = plan.scheduledTrainArrival,
+              let index = status.stops.firstIndex(where: { StationName.same($0.name, station) }),
+              let scheduled = status.stops[index].scheduledArrival ?? status.stops[index].scheduledDeparture
+        else { return plan.isDone(at: now) }
+        if abs(scheduled.timeIntervalSince(planned)) <= 3 * 60 { return false }
+        if plan.isDone(at: now) { return true }
+        // Just in, or pulling in. Unless they missed it and take the next one to the same place.
+        guard let arrival = plan.trainArrival, arrival <= now.addingTimeInterval(3 * 60) else { return false }
+        let boarding = status.waitingStop(plan.boardingStopID, at: now)
+        return !status.stops[..<index].contains { $0.id == boarding?.id }
+    }
+
     /// The plan's destination among the stops of `status`, when it's the planned train and stops there.
     private static func destination(of plan: JourneyPlan, in status: TrainStatus) -> Stop? {
         guard let name = status.trainName, TrainName.same(plan.trainName, name),
@@ -55,10 +97,11 @@ public enum Handover {
         return destination
     }
 
-    /// After the followed train's trip ended, its part of the journey is over too.
-    public static func isDueAfterTripEnded(plan: JourneyPlan?, trainName: String?, now: Date) -> Bool {
-        guard let plan, isCurrent(plan.connection, now: now), let trainName else { return false }
-        return TrainName.same(plan.trainName, trainName)
+    /// After the followed train's trip ended, its part of the journey is over too. Not when it didn't get the user to
+    /// the change, as `last` seen.
+    public static func isDueAfterTripEnded(plan: JourneyPlan?, trainName: String?, last: TrainStatus?, now: Date) -> Bool {
+        guard let plan, isCurrent(plan.connection, now: now), let trainName, TrainName.same(plan.trainName, trainName) else { return false }
+        return last?.stops.first { $0.id == plan.destinationStopID }?.cancelled != true
     }
 
     /// A plan saved on an earlier day can come back when the same train number runs again;
@@ -100,6 +143,26 @@ public enum Handover {
             end = min(arrival, end ?? arrival)
         }
         return end.map { $0.addingTimeInterval(15 * 60) } ?? now.addingTimeInterval(60 * 60)
+    }
+
+    /// `deadline` of an on-board train, moved on by how it was just seen online: late, it's followed for longer. Never
+    /// sooner, as online its delay may be unknown.
+    public static func fallbackDeadline(_ deadline: Date, seenOnline status: TrainStatus, plan: JourneyPlan?, now: Date) -> Date {
+        guard status.stops.last?.arrival != nil else { return deadline }
+        return max(deadline, fallbackDeadline(for: status, plan: plan, now: now))
+    }
+
+    /// Whether a train followed until `deadline` is still looked up. Where the user changes from it also later, e.g. after
+    /// the lid was closed: it's in and the connection is next, or it's late.
+    public static func isLookedUp(_ trainName: String, until deadline: Date, plan: JourneyPlan?, last: TrainStatus?, now: Date) -> Bool {
+        now < deadline || isDueAfterTripEnded(plan: plan, trainName: trainName, last: last, now: now)
+    }
+
+    /// Whether to go on to the connection though nothing is known of the train any more: by `last`, how it was last seen,
+    /// it got to the change a quarter of an hour ago.
+    public static func isOverdue(plan: JourneyPlan?, last: TrainStatus?, now: Date) -> Bool {
+        guard let last, isDue(plan: plan, status: last, now: now) else { return false }
+        return fallbackDeadline(for: last, plan: plan, now: now) <= now
     }
 
     /// Updates in a row that may fail for lack of network before the shown train is given up: about ten minutes at 30 s.
@@ -165,6 +228,21 @@ public enum Handover {
         connection.cancelled || isMissed(connection, arrival: arrival)
     }
 
+    /// Whether the followed train is the one to replace by a later one, rather than the connection: there's none, or
+    /// before getting on the train is cancelled, as a whole or where the user gets on or off.
+    public static func replacesFollowed(plan: JourneyPlan, status: TrainStatus?, now: Date) -> Bool {
+        guard plan.connection != nil else { return true }
+        guard let status, let boarding = status.stops.first(where: { $0.id == plan.boardingStopID }) else { return false }
+        if status.isCancelled { return true }
+        guard status.waitingStop(plan.boardingStopID, at: now) != nil else { return false }
+        return boarding.cancelled || status.stops.first { $0.id == plan.destinationStopID }?.cancelled == true
+    }
+
+    /// From when on a train later than `connection` is looked for: long after it was cancelled, one still to come.
+    public static func laterThan(_ connection: Connection, now: Date) -> Date {
+        max((connection.departure ?? now).addingTimeInterval(60), now)
+    }
+
     /// The way to take instead of a missed train: of the routes leaving from `earliest` on, the one that gets
     /// there first, and of those the one with the fewest changes. An RE leaving a few minutes after an S-Bahn
     /// often overtakes it.
@@ -197,6 +275,9 @@ public enum Handover {
             plan.route = Array(route[(index + 1)...])
         }
         plan.plannedArrival = previous?.plannedArrival ?? plan.route.last?.scheduledFinalArrival ?? connection.scheduledFinalArrival
+        plan.trainArrival = connection.finalArrival
+        plan.scheduledTrainArrival = connection.scheduledFinalArrival
+        plan.arrivalStation = connection.finalStop
         plan.boarded = previous?.boarded
         return plan
     }
@@ -213,16 +294,27 @@ extension JourneyPlan {
             guard let id, !status.stops.contains(where: { $0.id == id }) else { return id }
             return status.stops.first { id.hasPrefix($0.id + ":") }?.id ?? id
         }
-        plan.boardingStopID = migrated(plan.boardingStopID)
-        plan.destinationStopID = migrated(plan.destinationStopID)
+        // One it leaves out is still where the user wants to get on or off, unless it calls at another of that name.
+        func named(_ name: String, in stops: ArraySlice<Stop>) -> Stop? {
+            let named: [Stop] = stops.filter { StationName.same($0.name, name) }
+            return named.first { !$0.cancelled } ?? named.first
+        }
+        // Known by another ID there, e.g. in the train's portal after it was followed online.
+        func known(_ id: String?, as name: String?, after start: Int = 0) -> String? {
+            guard let id = migrated(id), let name, !status.stops.contains(where: { $0.id == id }) else { return migrated(id) }
+            return named(name, in: status.stops[start...])?.id ?? id
+        }
+        plan.boardingStopID = known(plan.boardingStopID, as: boardingStation)
+        let boarding = status.stops.firstIndex { $0.id == plan.boardingStopID }.map { $0 + 1 } ?? 0
+        plan.destinationStopID = known(plan.destinationStopID, as: arrivalStation, after: boarding)
         if let pending = pendingBoarding, plan.boardingStopID == nil,
-           let stop = status.stops.first(where: { !$0.cancelled && StationName.same($0.name, pending) }) {
+           let stop = named(pending, in: status.stops[...]) {
             plan.boardingStopID = stop.id
             plan.pendingBoarding = nil
         }
         if let pending = pendingDestination, plan.destinationStopID == nil {
             let start = status.stops.firstIndex { $0.id == plan.boardingStopID }.map { $0 + 1 } ?? 0
-            if let stop = status.stops[start...].first(where: { !$0.cancelled && StationName.same($0.name, pending) }) {
+            if let stop = named(pending, in: status.stops[start...]) {
                 plan.destinationStopID = stop.id
                 plan.pendingDestination = nil
             }
