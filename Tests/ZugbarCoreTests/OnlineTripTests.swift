@@ -42,6 +42,20 @@ struct PlatformChangeTests {
 }
 
 struct DepartureBoardTests {
+    /// At a main station buses and the subway are most of what leaves.
+    @Test func asksForTrainsOnly() async throws {
+        let asked = URLBox()
+        let client = TransitousClient { url in
+            await asked.set(url)
+            return Data(#"{"stopTimes":[]}"#.utf8)
+        }
+        _ = try await client.departures(from: TransitousClient.Station(id: "a", name: "Ahornstadt"), count: 120)
+        let query = try #require(await asked.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems })
+        #expect(query.first { $0.name == "n" }?.value == "120")
+        #expect(query.first { $0.name == "mode" }?.value
+            == "HIGHSPEED_RAIL,LONG_DISTANCE,NIGHT_RAIL,REGIONAL_FAST_RAIL,REGIONAL_RAIL,SUBURBAN")
+    }
+
     func departure(_ tripID: String, realTime: Bool = true) -> TransitousClient.Departure {
         .init(tripID: tripID, displayName: "RB 12", line: "RB 12", headsign: nil, scheduled: utc("2099-01-01T10:00:00Z"),
               expected: nil, track: nil, cancelled: false, realTime: realTime)
