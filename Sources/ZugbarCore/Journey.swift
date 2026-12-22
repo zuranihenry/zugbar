@@ -82,6 +82,12 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
         return updated.map { now.timeIntervalSince($0) > 18 * 60 * 60 } ?? false
     }
 
+    /// Whether the train is in where the user got off, and there's nothing to change to: the next train they take, also
+    /// one of the same line, has nothing to do with it.
+    public func isDone(at now: Date) -> Bool {
+        connection == nil && trainArrival.map { now.timeIntervalSince($0) > 15 * 60 } == true
+    }
+
     /// Set within the last six hours, so it's about the trip the user is on now.
     public func isRecent(at now: Date) -> Bool {
         updated.map { now.timeIntervalSince($0) < 6 * 60 * 60 } ?? false

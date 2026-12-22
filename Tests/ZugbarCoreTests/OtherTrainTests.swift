@@ -140,6 +140,19 @@ struct OtherTrainTests {
         #expect(!Handover.isOnPlanned(seen, trains: [nil, nil], now: minutes(15)))
     }
 
+    /// Got off at the destination, at minute 0: the next train is the one the user is on now.
+    @Test func aRideThatsDoneIsntKeptNextToTheNextTrain() {
+        var done = JourneyPlan(trainName: "ICE 9201", destinationStopID: "y")
+        done.trainArrival = start
+        done.boarded = minutes(5)
+        #expect(Handover.isOnPlanned(done, trains: ["ICE 9201"], now: minutes(10)))
+        #expect(!Handover.isOnPlanned(done, trains: ["ICE 9201"], now: minutes(20)))
+        #expect(!Handover.isOnPlanned(done, trains: [nil, nil], now: minutes(20)))
+        // Still to change, e.g. to a train that waits.
+        done.connection = plan.connection
+        #expect(Handover.isOnPlanned(done, trains: [nil, nil], now: minutes(20)))
+    }
+
     @Test func aTrainStandingAtThePlatformDoesntTakeOver() {
         let awaited = TrainStatus(provider: "Transitous", trainName: "ICE 9201", stops: [
             Stop(id: "x", name: "Astadt", scheduledDeparture: minutes(15)), Stop(id: "y", name: "Bstadt", scheduledArrival: minutes(30)),

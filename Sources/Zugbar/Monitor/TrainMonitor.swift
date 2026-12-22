@@ -359,6 +359,8 @@ final class TrainMonitor {
             dismissedTrain = status?.trainName.map { ($0, Date()) }
             trips.finish()
             onBoardTrain = nil
+            // Not on it any more: the next one isn't just another train's Wi-Fi.
+            if aside == nil { journey.plan?.boarded = nil }
             lost()
             takeBackFollowed()
             restart()

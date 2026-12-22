@@ -102,9 +102,9 @@ extension Handover {
     }
 
     /// Whether the user has a plan for the train they're on: one of `trains`, last on board or shown until now, or they
-    /// were seen on it within half an hour, e.g. before the app was started again.
+    /// were seen on it within half an hour, e.g. before the app was started again. Not once that ride is done.
     public static func isOnPlanned(_ plan: JourneyPlan?, trains: [String?], now: Date) -> Bool {
-        guard let plan else { return false }
+        guard let plan, !plan.isDone(at: now) else { return false }
         if trains.contains(where: { $0.map { TrainName.same($0, plan.trainName) } == true }) { return true }
         return plan.boarded.map { now.timeIntervalSince($0) < 30 * 60 } == true
     }
