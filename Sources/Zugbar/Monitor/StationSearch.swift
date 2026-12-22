@@ -24,7 +24,7 @@ final class StationSearch {
     private(set) var liveTrains: [LiveTrain] = []
 
     @ObservationIgnored private var liveTrainsLoaded: Date?
-    @ObservationIgnored private var liveTrainsLoading = false
+    @ObservationIgnored private var liveTrainsTask: Task<Void, Never>?
     @ObservationIgnored private var liveTrainsBackoff = Backoff(first: 160, longest: 15 * 60)
     /// Seconds until an open list is refreshed; longer where the last loads didn't get through.
     @ObservationIgnored private(set) var liveTrainsPause: TimeInterval = 160
@@ -65,13 +65,15 @@ final class StationSearch {
     }
 
     /// Refreshes the "live right now" list at most every five minutes, or more often for the map of all trains.
-    func loadLiveTrains(olderThan age: TimeInterval = 300) {
-        if let loaded = liveTrainsLoaded, Date().timeIntervalSince(loaded) < age { return }
+    /// The load that's running, for who goes by `liveTrainsPause` after it.
+    @discardableResult
+    func loadLiveTrains(olderThan age: TimeInterval = 300) -> Task<Void, Never>? {
+        if let loaded = liveTrainsLoaded, Date().timeIntervalSince(loaded) < age { return nil }
+        if let liveTrainsTask { return liveTrainsTask }
         // A map of every moving train, megabytes: not on Wi-Fi with a data limit.
-        guard !liveTrainsLoading, !DataSaver.shared.isOn else { return }
-        liveTrainsLoading = true
-        Task {
-            defer { liveTrainsLoading = false }
+        guard !DataSaver.shared.isOn else { return nil }
+        let task: Task<Void, Never> = Task {
+            defer { liveTrainsTask = nil }
             // Only a successful load counts, so a failed one is retried the next time the list is shown.
             guard let trains = try? await client.liveTrains() else { return liveTrainsPause = liveTrainsBackoff.failed() }
             liveTrainsBackoff.succeeded()
@@ -79,6 +81,8 @@ final class StationSearch {
             liveTrains = trains
             liveTrainsLoaded = Date()
         }
+        liveTrainsTask = task
+        return task
     }
 
     /// The train a typed name means, where the list is recent enough for it to still run.
