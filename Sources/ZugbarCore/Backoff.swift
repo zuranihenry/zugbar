@@ -12,9 +12,10 @@ public struct Backoff: Sendable {
         self.longest = longest
     }
 
-    /// Counts a failure. The seconds to wait: `first`, then twice as long each time, up to `longest`.
-    public mutating func failed() -> TimeInterval {
-        let pause: TimeInterval = min(first * pow(2, Double(min(failures, 20))), longest)
+    /// Counts a failure. The seconds to wait: `first`, then twice as long each time, up to `longest`, or `limit` where
+    /// it's needed sooner.
+    public mutating func failed(atMost limit: TimeInterval = .infinity) -> TimeInterval {
+        let pause: TimeInterval = min(first * pow(2, Double(min(failures, 20))), longest, limit)
         failures += 1
         return pause
     }

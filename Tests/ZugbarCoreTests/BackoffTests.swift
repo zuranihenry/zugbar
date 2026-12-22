@@ -9,5 +9,8 @@ struct BackoffTests {
         #expect(pauses == [30, 60, 120, 240, 480, 600, 600])
         backoff.succeeded()
         #expect(backoff.failed() == 30)
+        #expect(backoff.failed(atMost: 40) == 40)
+        // The failures still count.
+        #expect(backoff.failed() == 120)
     }
 }

@@ -239,7 +239,7 @@ final class TrainMonitor {
                     self.sbbTried = nil
                     self.ride.joinedNetwork()
                     self.routerAnswers = nil
-                    Providers.joinedNetwork()
+                    self.askEverythingAgain()
                 }
                 self.restart()
             }
@@ -247,7 +247,17 @@ final class TrainMonitor {
         pathMonitor.start(queue: .global(qos: .utility))
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { _ in Providers.joinedNetwork() }
+        ) { [weak self] _ in
+            Task { @MainActor in self?.askEverythingAgain() }
+        }
+    }
+
+    /// On a new network, after waking or because the user asks: whatever was left alone for not answering may now.
+    private func askEverythingAgain() {
+        Providers.joinedNetwork()
+        stopsLookup = nil
+        stopsBackoff = Self.lookupBackoff
+        onBoardRouteFailures = [:]
     }
 
     /// Not every train's Wi-Fi has a DHCP domain to tell it by. Asking its portals once too often costs little; left
@@ -255,7 +265,7 @@ final class TrainMonitor {
     private func askPortalsOnNewNetwork(isConnected: Bool) {
         guard isConnected else { return wasOffline = true }
         let router = OnboardNetwork.router
-        if wasOffline || router != networkRouter { Providers.joinedNetwork() }
+        if wasOffline || router != networkRouter { askEverythingAgain() }
         wasOffline = false
         networkRouter = router
     }
@@ -394,7 +404,7 @@ final class TrainMonitor {
     /// Reload: also brings back an on-board train the user stopped tracking.
     func refresh() {
         dismissedTrain = nil
-        Providers.joinedNetwork()
+        askEverythingAgain()
         ride.lookAgain()
         restart()
     }
@@ -1260,13 +1270,19 @@ final class TrainMonitor {
             stopsBackoff = Self.lookupBackoff
         }
         // Longer than a lookup takes, so there's only one at a time.
-        stopsLookup = (trainName, Date().addingTimeInterval(120))
+        let deadline = Date().addingTimeInterval(120)
+        stopsLookup = (trainName, deadline)
         Task {
             var found = try? await Transitous(query: trainName).fetch()
             found?.trainName = trainName
-            guard stopsLookup?.train == trainName else { return }
-            // Without internet, or no such train online: what's there stays, and the portal's speed and GPS show anyway.
-            stopsLookup?.next = Date().addingTimeInterval(found == nil ? stopsBackoff.failed() : stopsInterval)
+            guard stopsLookup.map({ $0.train == trainName }) ?? true else { return }
+            // Not when everything is asked again meanwhile, or was already.
+            if stopsLookup?.next == deadline {
+                // Without internet, or no such train online: what's there stays, and the portal's speed and GPS show
+                // anyway. Without any stops yet no destination can be set, so then it's asked again sooner.
+                let longest: TimeInterval = borrowedStops.covers(trainName) ? .infinity : 2 * 60
+                stopsLookup?.next = Date().addingTimeInterval(found == nil ? stopsBackoff.failed(atMost: longest) : stopsInterval)
+            }
             guard let found else { return }
             stopsBackoff.succeeded()
             borrowedStops.take(found, at: Date())
