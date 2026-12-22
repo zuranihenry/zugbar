@@ -122,7 +122,11 @@ final class TrainMonitor {
         didSet {
             guard manualTarget != oldValue else { return }
             if savesTarget { saveTarget() }
-            if manualTarget != nil { ride.superseded() }
+            if let manualTarget {
+                ride.superseded()
+                // No reminders for the train followed before, also when the new one isn't found.
+                if let plan = journey.plan, !TrainName.same(manualTarget.label, plan.trainName) { journey.lastSnapshot = nil }
+            }
             lookupOutages = 0
             if restartsOnTargetChange { restart() }
         }
