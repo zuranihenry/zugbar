@@ -201,6 +201,34 @@ struct StationNameTests {
     func tidy(raw: String, expected: String) {
         #expect(StationName.tidy(raw) == expected)
     }
+
+    /// As the open timetable data spells them, and as DB does.
+    @Test(arguments: [
+        ("S+U Ahornstadt Hauptbahnhof", "Ahornstadt Hbf"),
+        ("S Eichenau Bhf (Ahornstadt)", "Ahornstadt-Eichenau"),
+        ("S+U Quellenbrunn (Ahornstadt)", "Ahornstadt Quellenbrunn"),
+        ("S Buchenweiler Hauptbahnhof", "Buchenweiler Hbf"),
+        ("Dornheim Bahnhof Schlosshöhe", "Dornheim-Schlosshöhe"),
+        ("Oberwald (Main) Flughafen Fernbahnhof", "Oberwald(M) Flughafen Fernbf"),
+        ("Oberwald (Main) Hauptbahnhof", "Oberwald(Main)Hbf"),
+    ])
+    func sameStation(a: String, b: String) {
+        #expect(StationName.same(a, b) && StationName.same(b, a))
+    }
+
+    @Test(arguments: [
+        ("S+U Ahornstadt Hauptbahnhof", "S Ostbahnhof (Ahornstadt)"),
+        ("S Eichenau Bhf (Ahornstadt)", "Eichenau"),
+        ("Oberwald (Main) Hbf", "Oberwald (Oder)"),
+        ("Oberwald (Main) Flughafen Fernbahnhof", "Oberwald (Main) Flughafen Regionalbahnhof"),
+        ("Oberwald (Main) Flughafen Fernbahnhof", "Oberwald(M) Flughafen Regionalbf"),
+        // Names that only start with those letters.
+        ("Sandheim Hbf", "andheim Hbf"),
+        ("Ulmenau", "lmenau"),
+    ])
+    func otherStation(a: String, b: String) {
+        #expect(!StationName.same(a, b))
+    }
 }
 
 struct LinkTests {
