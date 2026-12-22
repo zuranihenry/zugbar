@@ -34,10 +34,7 @@ public enum Situation: String, Codable, CodingKeyRepresentable, CaseIterable, Se
         if onBoard { return .onBoard }
         if chosen == .onBoard || chosen == .pickUp { return chosen ?? .onBoard }
         guard destination != nil, let plan else { return .onBoard }
-        // Someone who said where they get on, or what they change to, rides the train themselves.
-        let rides = plan.boardingStopID != nil || plan.connection != nil
-            || plan.boarded.map { now.timeIntervalSince($0) < 12 * 60 * 60 } == true
-        return rides ? .onBoard : .pickUp
+        return plan.isRidden(at: now) ? .onBoard : .pickUp
     }
 }
 

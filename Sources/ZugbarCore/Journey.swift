@@ -55,6 +55,13 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
         if boarded.map({ now.timeIntervalSince($0) >= 10 * 60 }) ?? true { boarded = now }
     }
 
+    /// Whether the user rides the train themselves, rather than waiting for someone on it: they said so, `chosen`, or
+    /// where they get on or what they change to, or were seen on it.
+    public func isRidden(at now: Date, chosen: Situation? = nil) -> Bool {
+        if chosen == .onBoard || chosen == .pickUp { return chosen == .onBoard }
+        return boardingStopID != nil || connection != nil || boarded.map { now.timeIntervalSince($0) < 12 * 60 * 60 } == true
+    }
+
     /// Set within the last six hours, so it's about the trip the user is on now.
     public func isRecent(at now: Date) -> Bool {
         updated.map { now.timeIntervalSince($0) < 6 * 60 * 60 } ?? false
