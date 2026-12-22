@@ -149,6 +149,44 @@ struct MenuButton: View {
     }
 }
 
+/// A setting and what it's set to.
+struct OptionRow<Control: View>: View {
+    let title: String
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 8)
+            control()
+        }
+        .frame(minHeight: 32)
+    }
+}
+
+struct OptionToggle: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        OptionRow(title: title) { Toggle(title, isOn: $isOn).toggleStyle(.switch).controlSize(.small).labelsHidden() }
+    }
+}
+
+/// The least time there should be to change trains.
+struct TransferTimeRow: View {
+    @Binding var minutes: Int
+    @Environment(\.strings) private var strings
+
+    var body: some View {
+        OptionRow(title: strings.minTransfer) {
+            MenuButton(title: strings.minTransferChoice(minutes)) {
+                [0, 5, 10, 15, 20].map { choice in .init(title: strings.minTransferChoice(choice), isOn: choice == minutes) { minutes = choice } }
+            }
+        }
+    }
+}
+
 /// The settings that make a difference in one situation. The same ones as everywhere: they're only listed where
 /// they matter.
 struct SituationOptions: View {
@@ -170,7 +208,7 @@ struct SituationOptions: View {
             switch situation {
             case .planning:
                 toggle(strings.regionalTrains, $regionalTrains)
-                transferTime
+                TransferTimeRow(minutes: $minTransfer)
                 calendar
             case .waiting:
                 reminders(strings.departureReminders, \.departureReminders)
@@ -189,7 +227,7 @@ struct SituationOptions: View {
             case .transfer:
                 toggle(strings.connectionAlerts, $journey.notificationSettings.connectionAlerts).disabled(!notifications)
                 toggle(strings.trackChanges, $journey.notificationSettings.trackChanges).disabled(!notifications)
-                transferTime
+                TransferTimeRow(minutes: $minTransfer)
                 toggle(strings.regionalTrains, $regionalTrains)
             case .pickUp:
                 reminders(strings.arrivalReminders, \.arrivalReminders)
@@ -201,18 +239,7 @@ struct SituationOptions: View {
         }
     }
 
-    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
-        HStack {
-            Text(title)
-            Spacer(minLength: 8)
-            control()
-        }
-        .frame(minHeight: 32)
-    }
-
-    private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View {
-        row(title) { Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.small).labelsHidden() }
-    }
+    private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View { OptionToggle(title: title, isOn: isOn) }
 
     private var speed: some View { toggle(strings.estimatedSpeedSetting, $estimatedSpeed).help(strings.estimatedHelp) }
 
@@ -223,29 +250,20 @@ struct SituationOptions: View {
     }
 
     private var delay: some View {
-        row(strings.delayThreshold) {
-            choice(strings.minutesBefore(monitor.journey.notificationSettings.delayThreshold), NotificationSettings.thresholdChoices.map { minutes in
-                (strings.minutesBefore(minutes), minutes == monitor.journey.notificationSettings.delayThreshold,
-                 { monitor.journey.notificationSettings.delayThreshold = minutes })
-            })
+        OptionRow(title: strings.delayThreshold) {
+            MenuButton(title: strings.minutesBefore(monitor.journey.notificationSettings.delayThreshold)) {
+                NotificationSettings.thresholdChoices.map { minutes in
+                    .init(title: strings.minutesBefore(minutes), isOn: minutes == monitor.journey.notificationSettings.delayThreshold) {
+                        monitor.journey.notificationSettings.delayThreshold = minutes
+                    }
+                }
+            }
         }
         .disabled(!notifications)
     }
 
-    private var transferTime: some View {
-        row(strings.minTransfer) {
-            choice(strings.minTransferChoice(minTransfer), [0, 5, 10, 15, 20].map { minutes in
-                (strings.minTransferChoice(minutes), minutes == minTransfer, { minTransfer = minutes })
-            })
-        }
-    }
-
-    private func choice(_ value: String, _ choices: [(title: String, isOn: Bool, choose: () -> Void)]) -> some View {
-        MenuButton(title: value) { choices.map { .init(title: $0.title, isOn: $0.isOn, action: $0.choose) } }
-    }
-
     private func reminders(_ title: String, _ path: WritableKeyPath<NotificationSettings, Set<Int>>) -> some View {
-        row(title) {
+        OptionRow(title: title) {
             HStack(spacing: 5) {
                 ForEach(NotificationSettings.reminderChoices.sorted(by: >), id: \.self) { minutes in
                     let isOn = monitor.journey.notificationSettings[keyPath: path].contains(minutes)
