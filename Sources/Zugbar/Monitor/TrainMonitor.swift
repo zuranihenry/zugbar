@@ -1197,6 +1197,8 @@ final class TrainMonitor {
         journey.follow(newStatus, previous: status, onBoard: !demoMode && (!newStatus.isOnline || picked))
         if !newStatus.isOnline, !demoMode, let name = newStatus.trainName {
             onBoardTrain = (name, Handover.fallbackDeadline(for: newStatus, plan: journey.plan, now: Date()))
+        } else if !demoMode, let train = onBoardTrain, TrainName.same(train.name, newStatus.trainName ?? "") {
+            onBoardTrain = (train.name, Handover.fallbackDeadline(train.until, seenOnline: newStatus, plan: journey.plan, now: Date()))
         }
         journey.notifyChanges(to: newStatus, strings: strings)
         if !demoMode { journey.notifyLateArrival(of: newStatus, seen: Date(), strings: strings) }

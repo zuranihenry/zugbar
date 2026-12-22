@@ -145,6 +145,13 @@ public enum Handover {
         return end.map { $0.addingTimeInterval(15 * 60) } ?? now.addingTimeInterval(60 * 60)
     }
 
+    /// `deadline` of an on-board train, moved on by how it was just seen online: late, it's followed for longer. Never
+    /// sooner, as online its delay may be unknown.
+    public static func fallbackDeadline(_ deadline: Date, seenOnline status: TrainStatus, plan: JourneyPlan?, now: Date) -> Date {
+        guard status.stops.last?.arrival != nil else { return deadline }
+        return max(deadline, fallbackDeadline(for: status, plan: plan, now: now))
+    }
+
     /// Whether a train followed until `deadline` is still looked up. Where the user changes from it also later, e.g. after
     /// the lid was closed: it's in and the connection is next, or it's late.
     public static func isLookedUp(_ trainName: String, until deadline: Date, plan: JourneyPlan?, last: TrainStatus?, now: Date) -> Bool {

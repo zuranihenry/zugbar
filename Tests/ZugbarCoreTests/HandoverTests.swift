@@ -198,6 +198,19 @@ struct HandoverTests {
         #expect(Handover.fallbackDeadline(for: run(arrivingAtB: minutes(5), cancelled: true), plan: toB, now: now) == minutes(75))
     }
 
+    /// Its portal went away before it got late, and then the Wi-Fi drops for a moment.
+    @Test func aLateTrainSeenOnlineIsFollowedForLonger() {
+        let toB = JourneyPlan(trainName: "ICE 901", destinationStopID: "b")
+        let late = Handover.fallbackDeadline(minutes(20), seenOnline: run(arrivingAtB: minutes(35)), plan: toB, now: now)
+        #expect(late == minutes(50))
+        // By the timetable again, its delay unknown.
+        #expect(Handover.fallbackDeadline(late, seenOnline: run(arrivingAtB: minutes(5)), plan: toB, now: now) == minutes(50))
+        #expect(Handover.fallbackDeadline(minutes(20), seenOnline: run(arrivingAtB: minutes(35)), plan: nil, now: now) == minutes(75))
+        // Without times it doesn't go on for ever.
+        let unknown = TrainStatus(provider: "Transitous", trainName: "ICE 901", stops: [])
+        #expect(Handover.fallbackDeadline(minutes(20), seenOnline: unknown, plan: toB, now: now) == minutes(20))
+    }
+
     @Test func trainPickedFromRouterGPSEndsAtTheDestination() {
         // Picked from the router's GPS, with a destination set: once the router is gone, it's followed only that far.
         var status = run(arrivingAtB: minutes(5))
