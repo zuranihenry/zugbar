@@ -361,7 +361,6 @@ final class TrainMonitor {
             onBoardTrain = nil
             lost()
             takeBackFollowed()
-            showLastSeen()
             restart()
         case nil: break
         }
@@ -675,6 +674,9 @@ final class TrainMonitor {
                 } else if let pick = ride.pickToFollow(at: Date()) {
                     // Picked from the router's GPS earlier: back after Reload, a network change or a failed update.
                     await lookUp(pick)
+                } else if status == nil, otherTrain.isChangeDue(plan: journey.plan, last: journey.lastSnapshot?.status, now: Date()) {
+                    // It got in while the Mac was on another train's Wi-Fi.
+                    followConnection()
                 } else if ride.shouldSearch(at: Date()) {
                     await followRouterTrain()
                 }
@@ -763,9 +765,9 @@ final class TrainMonitor {
     private func takeBackFollowed() {
         guard let aside else { return }
         self.aside = nil
-        otherTrain.nothingAside()
-        onBoardTrain = aside.onBoardTrain
+        otherTrain.tookBack()
         journey.takeBack()
+        onBoardTrain = aside.onBoardTrain.map { ($0.name, Handover.deadline($0.until, backWith: journey.plan, now: Date())) }
         savesTarget = false
         quietlySetTarget(aside.target)
         savesTarget = true
@@ -776,15 +778,6 @@ final class TrainMonitor {
         if journey.plan != nil { return forgetFollowed() }
         lost()
         takeBackFollowed()
-        showLastSeen()
-    }
-
-    /// The train followed again as it was last seen, so it's noticed if it got to the change meanwhile.
-    private func showLastSeen() {
-        guard var last = journey.lastSnapshot?.status else { return }
-        last.speed = nil
-        last.position = nil
-        status = last
     }
 
     private func saveTarget() {
@@ -922,7 +915,7 @@ final class TrainMonitor {
     /// Switches to the planned connection after the user changed trains at the destination.
     private func followConnection() {
         guard !demoMode, !findingReplacement, let plan = journey.plan, let connection = plan.connection else { return }
-        let arrival = status?.stops.first { $0.id == plan.destinationStopID }?.arrival
+        let arrival = (status ?? journey.lastSnapshot?.status)?.stops.first { $0.id == plan.destinationStopID }?.arrival
             ?? replacementSearch.flatMap { $0.tripID == connection.tripID ? $0.after : nil }
         if Handover.needsReplacement(connection, arrival: arrival) {
             // The connection is cancelled, or left before the train got in: take the next train to the same place
@@ -1185,6 +1178,7 @@ final class TrainMonitor {
         }
         status = newStatus
         lastUpdate = Date()
+        otherTrain.updated()
         phone.share(newStatus.isOnline || isOnPhonesTrain || demoMode ? nil : newStatus)
         journey.refreshCoaches()
         estimates.prepareProfile(for: newStatus)

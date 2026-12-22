@@ -86,9 +86,38 @@ struct OtherTrainTests {
         for minute in 0...3 {
             let place = Coordinate(latitude: 50.0 + Double(minute) * 0.05, longitude: 10.0)
             steps.append(watch.met(ice(at: place), follows: true, isMeant: false, isPlanned: false, at: minutes(Double(minute) * 2)))
-            watch.nothingAside()
+            watch.tookBack()
         }
         #expect(steps == [.putAside, .putAside, .putAside, .leads])
+    }
+
+    /// The own train was due at minute 30 when last seen, and the other one's Wi-Fi is gone.
+    @Test func theTimesFromBeforeDontDecideOnceThereAreNewOnes() {
+        func last(isOnline: Bool) -> TrainStatus {
+            TrainStatus(provider: isOnline ? "Transitous" : "DB", trainName: "ICE 9201",
+                        stops: [Stop(id: "y", name: "Bstadt", scheduledArrival: minutes(30))])
+        }
+        var watch = OtherTrainWatch()
+        _ = watch.met(ice(), follows: true, isMeant: false, isPlanned: false, at: start)
+        #expect(!watch.isChangeDue(plan: plan, last: last(isOnline: false), now: minutes(31)))
+        watch.tookBack()
+        // Without a moment's leeway, however it was followed.
+        #expect(!watch.isChangeDue(plan: plan, last: last(isOnline: false), now: minutes(29)))
+        #expect(watch.isChangeDue(plan: plan, last: last(isOnline: false), now: minutes(31)))
+        #expect(!watch.isChangeDue(plan: plan, last: last(isOnline: true), now: minutes(31)))
+        #expect(watch.isChangeDue(plan: plan, last: last(isOnline: true), now: minutes(33)))
+        // Held, says its portal or the lookup: that's what goes from then on, also when it's silent again.
+        watch.updated()
+        #expect(!watch.isChangeDue(plan: plan, last: last(isOnline: false), now: minutes(31)))
+    }
+
+    @Test func theTrainToChangeFromIsLookedUpOnceMore() {
+        #expect(Handover.deadline(minutes(20), backWith: plan, now: minutes(25)) == minutes(40))
+        #expect(Handover.deadline(minutes(45), backWith: plan, now: minutes(25)) == minutes(45))
+        // Nothing to change to any more.
+        #expect(Handover.deadline(minutes(20), backWith: plan, now: minutes(120)) == minutes(20))
+        #expect(Handover.deadline(minutes(20), backWith: JourneyPlan(trainName: "ICE 9201"), now: minutes(25)) == minutes(20))
+        #expect(Handover.deadline(minutes(20), backWith: nil, now: minutes(25)) == minutes(20))
     }
 
     @Test func theFollowedTrainAndThoseAfterItAreMeant() {

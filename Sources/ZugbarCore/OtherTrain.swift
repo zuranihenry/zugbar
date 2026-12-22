@@ -15,6 +15,8 @@ public struct OtherTrainWatch: Sendable {
     }
 
     private var isAside = false
+    /// Back to what was put aside, and nothing new heard of it yet.
+    private var isBack = false
     private var other: OtherTrain?
 
     public init() {}
@@ -40,8 +42,23 @@ public struct OtherTrainWatch: Sendable {
         return isAside ? .unchanged : .putAside
     }
 
-    /// Nothing is put aside any more: it's followed again, or the user planned on the other train and its portal is gone.
+    /// Nothing is put aside any more: the user planned on the other train, and its portal is gone.
     public mutating func nothingAside() { isAside = false }
+
+    /// What was put aside is followed again.
+    public mutating func tookBack() {
+        isAside = false
+        isBack = true
+    }
+
+    /// The train followed was updated, so its times are known again.
+    public mutating func updated() { isBack = false }
+
+    /// Whether to go on to the connection by `last`, how the train was seen before the other one's portal answered.
+    /// Only asked where there's no news of it to be had: it may be held, with the user still on it.
+    public func isChangeDue(plan: JourneyPlan?, last: TrainStatus?, now: Date) -> Bool {
+        isBack && Handover.isDue(plan: plan, status: last, now: now)
+    }
 }
 
 /// A train whose portal answers though the user is on, or waits for, another one. It counts as ridden by the measure

@@ -126,6 +126,12 @@ public enum Handover {
         return end.map { $0.addingTimeInterval(15 * 60) } ?? now.addingTimeInterval(60 * 60)
     }
 
+    /// Until when a train is looked up again that was followed until `deadline` before another one's portal answered.
+    /// Where the user changes from it, at least for a quarter of an hour: it may be later than was known by then.
+    public static func deadline(_ deadline: Date, backWith plan: JourneyPlan?, now: Date) -> Date {
+        isCurrent(plan?.connection, now: now) ? max(deadline, now.addingTimeInterval(15 * 60)) : deadline
+    }
+
     /// Updates in a row that may fail for lack of network before the shown train is given up: about ten minutes at 30 s.
     public static let outageLimit = 20
 
