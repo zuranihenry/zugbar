@@ -576,14 +576,21 @@ struct RestingPortalTests {
 
     /// Asked every 15 s for `minutes`; when, in seconds.
     private func asked(minutes: Int, answers: @escaping @Sendable (Int) -> Bool) async -> [Int] {
+        await asked(minutes: minutes) { second in
+            guard answers(second) else { throw URLError(.timedOut) }
+            return TrainStatus(provider: "DB")
+        }
+    }
+
+    private func asked(minutes: Int, looksAgain: Int? = nil, answer: @escaping @Sendable (Int) throws -> TrainStatus) async -> [Int] {
         let memory = PortalMemory(tries: 4)
         var asked: [Int] = []
         for second in stride(from: 0, through: minutes * 60, by: 15) {
+            if second == looksAgain { memory.forget() }
             let tally = Tally()
             let portal = Portal {
                 tally.add()
-                guard answers(second) else { throw URLError(.timedOut) }
-                return TrainStatus(provider: "DB")
+                return try answer(second)
             }
             // A new provider each time, as the app makes them.
             let resting = RestingPortal(portal, memory: memory, clock: { Date(timeIntervalSince1970: Double(second)) })
@@ -595,6 +602,22 @@ struct RestingPortalTests {
 
     @Test func leftAloneLongerAndLongerWhereItNeverAnswers() async {
         #expect(await asked(minutes: 12) { _ in false } == [0, 15, 30, 45, 105, 225, 465])
+    }
+
+    /// At its first station the portal answers long before its train has a number.
+    @Test func askedOnceAMinuteUntilTheTrainHasItsNumber() async {
+        let answer: @Sendable (Int) throws -> TrainStatus = { second in
+            let number = second < 16 * 60 ? "0" : "4711"
+            return try ICEPortal.parse(status: Data(#"{"gpsStatus":"VALID","speed":0,"trainType":"ICE","vzn":\#(number)}"#.utf8), trip: nil)
+        }
+        let times = await asked(minutes: 17, answer: answer)
+        #expect(Array(times.prefix(7)) == [0, 15, 30, 45, 105, 165, 225])
+        #expect(times.first { $0 >= 16 * 60 }.map { $0 <= 17 * 60 } == true)
+        // The panel was opened.
+        #expect(await asked(minutes: 3, looksAgain: 75, answer: answer).contains(75))
+        // Somebody else's answer, as at home.
+        #expect(await asked(minutes: 12) { _ in try ICEPortal.parse(status: Data("{}".utf8), trip: nil) } == [0, 15, 30, 45, 105, 225, 465])
+        #expect(await asked(minutes: 12) { _ in try ICEPortal.parse(status: Data(), trip: Data()) } == [0, 15, 30, 45, 105, 225, 465])
     }
 
     /// Silent from the third minute to the 20th.

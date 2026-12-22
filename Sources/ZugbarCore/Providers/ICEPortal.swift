@@ -7,6 +7,9 @@ public struct ICEPortal: TrainProvider {
     static let statusURL = URL(string: "https://iceportal.de/api1/rs/status")!
     static let tripURL = URL(string: "https://iceportal.de/api1/rs/tripInfo/trip")!
 
+    /// The portal answers, but its train has no number yet, as at the first station: not one to show, but it's there.
+    static let noNumber = ProviderError.missingResource("train number")
+
     let loader: DataLoader
 
     public init(loader: @escaping DataLoader = URLSession.portal.loader) {
@@ -39,7 +42,7 @@ public struct ICEPortal: TrainProvider {
             let answer = try decoder.decode(TripDTO.self, from: tripData).trip
             trip = answer.stops.isEmpty && status.trainName != nil ? nil : answer
         } catch {
-            guard status.trainName != nil else { throw error }
+            guard status.trainName != nil else { throw status.isThePortals ? Self.noNumber : error }
             trip = nil
         }
 
@@ -137,6 +140,9 @@ public struct ICEPortal: TrainProvider {
             guard let type = trainType?.value, let number = vzn?.value, number.contains(where: { $0 != "0" }) else { return nil }
             return "\(type) \(number)"
         }
+
+        /// The portal's own answer, whatever it knows, rather than some other page.
+        var isThePortals: Bool { gpsStatus != nil || trainType?.value != nil || vzn?.value != nil }
 
         struct Connectivity: Decodable {
             let currentState: String?

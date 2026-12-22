@@ -59,7 +59,7 @@ struct RestingPortal: TrainProvider {
             return status
         } catch {
             // Another portal answered first and ended this probe: that says nothing about this one.
-            if !Task.isCancelled { memory.failed(at: now) }
+            if !Task.isCancelled { memory.failed(at: now, isThere: error as? ProviderError == ICEPortal.noNumber) }
             throw error
         }
     }
@@ -93,14 +93,15 @@ final class PortalMemory: @unchecked Sendable {
     /// No train in the answer, whatever came instead: an error, a timeout, nothing, a web page. The portal is left
     /// alone for a minute, then two, four, up to half an hour. Not after a gap in a trip that answered within the
     /// last two minutes: that's the Wi-Fi, and asking again is how the trip comes back. Once it has answered on this
-    /// network the Mac is on its train, and it's never left alone for longer than a minute.
-    func failed(at now: Date) {
+    /// network the Mac is on its train, and it's never left alone for longer than a minute. `isThere`: neither while
+    /// the portal answers and only has no train yet.
+    func failed(at now: Date, isThere: Bool = false) {
         lock.withLock {
             answers = [:]
             if let lastSuccess, now.timeIntervalSince(lastSuccess) < 120, now >= lastSuccess { return }
-            failures += 1
+            failures = isThere ? min(failures + 1, tries) : failures + 1
             guard lastSuccess != nil || failures >= tries else { return }
-            let pause = lastSuccess != nil ? 60 : min(60 * pow(2, Double(min(failures - tries, 5))), 30 * 60)
+            let pause: TimeInterval = lastSuccess != nil || isThere ? 60 : min(60 * pow(2, Double(min(failures - tries, 5))), 30 * 60)
             pauses["portal"] = now.addingTimeInterval(pause)
         }
     }

@@ -398,11 +398,12 @@ final class TrainMonitor {
         restart()
     }
 
-    /// The user looks for their train: portals left alone and the search by GPS get another try.
+    /// The user looks for their train: portals left alone and the search by GPS get another try. The portals also while
+    /// it's followed online, as its own may be there by now.
     func lookAgain() {
-        guard status == nil, !isSnapshot else { return }
+        guard !isSnapshot, tracking != .onBoard else { return }
         Providers.joinedNetwork()
-        ride.lookAgain()
+        if status == nil { ride.lookAgain() }
     }
 
     // MARK: - Manual tracking
