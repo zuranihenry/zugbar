@@ -16,7 +16,11 @@ extension TransitousClient {
     /// another way is looked for. `arrival`: when the train got in. `final`: where the journey ends.
     public func resolve(_ connection: Connection, arrival: Date, to final: String?, minTransfer: Int = 0) async -> LostConnection {
         do {
-            if let latest = try await latest(connection), !Handover.needsReplacement(latest, arrival: arrival) { return .catchable(latest) }
+            // The timetable alone, without live data, doesn't say that a cancelled train runs after all.
+            if let latest = try await latest(connection), !Handover.needsReplacement(latest, arrival: arrival),
+               !(connection.cancelled && latest.live == false) {
+                return .catchable(latest)
+            }
             guard let next = try await nextRoute(for: connection, to: final, after: arrival, minTransfer: minTransfer) else { return .noNextTrain }
             return .replaced(next)
         } catch {

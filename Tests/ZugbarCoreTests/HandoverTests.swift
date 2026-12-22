@@ -277,7 +277,7 @@ struct HandoverTests {
         #expect(Handover.needsReplacement(known, arrival: now))
 
         /// `leaves`: when the connection really does; `offline`: the path that doesn't get through.
-        func resolve(leaves: Double?, cancelled: Bool = false, offline: String? = nil, _ connection: Connection) async -> (LostConnection, [String]) {
+        func resolve(leaves: Double?, cancelled: Bool = false, live: Bool = true, offline: String? = nil, _ connection: Connection) async -> (LostConnection, [String]) {
             let asked = PathLog()
             let client = TransitousClient { url in
                 await asked.add(url.lastPathComponent)
@@ -286,7 +286,7 @@ struct HandoverTests {
                 case "trip":
                     guard let leaves else { throw ProviderError.badStatus(404) }
                     return Data("""
-                    {"legs":[{"mode":"REGIONAL_RAIL","displayName":"RE 1","cancelled":\(cancelled),
+                    {"legs":[{"mode":"REGIONAL_RAIL","displayName":"RE 1","cancelled":\(cancelled),"realTime":\(live),
                       "from":{"name":"Astadt Hbf","stopId":"n","departure":"\(time(leaves))",
                               "scheduledDeparture":"\(time(-5))"},
                       "to":{"name":"Bstadt Hbf","stopId":"r","arrival":"\(time(70))"}}]}
@@ -315,6 +315,11 @@ struct HandoverTests {
             #expect(next.map(\.name) == ["RE 3"])
             #expect(next[0].station == "Astadt Hbf")
         }
+        // Known to be cancelled, it runs again by live data only.
+        var cancelled = known
+        cancelled.cancelled = true
+        guard case (.catchable, _) = await resolve(leaves: 3, cancelled) else { return #expect(Bool(false)) }
+        guard case (.replaced, _) = await resolve(leaves: 3, live: false, cancelled) else { return #expect(Bool(false)) }
         // Without network nothing is said about it, whichever question fails.
         #expect(await resolve(leaves: 3, offline: "trip", known).0 == .noNetwork)
         #expect(await resolve(leaves: -4, offline: "plan", known).0 == .noNetwork)
