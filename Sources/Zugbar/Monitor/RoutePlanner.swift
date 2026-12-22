@@ -81,10 +81,15 @@ final class RoutePlanner {
         query = ""
     }
 
-    func clear() {
-        clearTarget()
+    /// No time set any more, neither to leave nor to be there.
+    func leaveNow() {
         time = nil
         arrives = false
+    }
+
+    func clear() {
+        clearTarget()
+        leaveNow()
         origin.clear()
     }
 

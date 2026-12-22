@@ -17,6 +17,15 @@ final class WindowState {
             case .trips: strings.trips
             }
         }
+
+        var icon: String {
+            switch self {
+            case .train: "tram.fill"
+            case .plan: "magnifyingglass"
+            case .map: "dot.radiowaves.left.and.right"
+            case .trips: "clock.arrow.circlepath"
+            }
+        }
     }
 
     enum Filter: CaseIterable { case all, late, fast }
@@ -67,6 +76,7 @@ struct MainWindow: View {
                     WindowColumn(monitor: monitor, window: window, hasMap: true)
                         .frame(minWidth: 340)
                         .toolbar(removing: .sidebarToggle)
+                        .toolbar { pages }
                         // With the map's 320 that's the narrowest window.
                         .navigationSplitViewColumnWidth(min: 340, ideal: 360, max: 380)
                         .background(FixedSidebar())
@@ -80,7 +90,10 @@ struct MainWindow: View {
                     // Full screen without the map, it's in the middle.
                     .frame(maxWidth: WindowShape.widestColumn)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .toolbar { toolbar(isShown: false) }
+                    .toolbar {
+                        pages
+                        toolbar(isShown: false)
+                    }
             }
         }
         .windowTitle(window.page == .train ? monitor.status?.trainName ?? "Zugbar" : window.page.title(strings))
@@ -95,6 +108,19 @@ struct MainWindow: View {
         .onChange(of: monitor.status == nil) { _, isGone in
             // A train to show: that's what the window is for. Without one there's only finding the next.
             if isGone, window.page == .train { window.page = .plan } else if !isGone, window.page == .plan { window.page = .train }
+        }
+    }
+
+    /// Everything there is in the window, an icon each: beside the window's buttons they take no room from the page.
+    @ToolbarContentBuilder private var pages: some ToolbarContent {
+        ToolbarItem { Spacer() }
+        ToolbarItemGroup {
+            ForEach(WindowState.Page.allCases.filter { $0 != .train || monitor.status != nil }, id: \.self) { page in
+                Toggle(isOn: Binding(get: { window.page == page }, set: { _ in window.page = page })) {
+                    Label(page.title(strings), systemImage: page.icon)
+                }
+                .help(page.title(strings))
+            }
         }
     }
 
@@ -122,18 +148,9 @@ private struct WindowColumn: View {
     @Environment(\.strings) private var strings
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker(strings.menuView, selection: $window.page) {
-                ForEach(WindowState.Page.allCases.filter { $0 != .train || monitor.status != nil }, id: \.self) { Text($0.title(strings)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 14)
-            page
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
+        VStack(spacing: 0) { page }
+            .padding(.top, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder private var page: some View {
