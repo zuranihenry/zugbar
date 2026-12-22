@@ -97,8 +97,40 @@ struct CancellationTests {
         #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1", last: cancelled, now: t0))
         #expect(Handover.replacesFollowed(plan: plan, status: cancelled, now: t0))
         #expect(!Handover.replacesFollowed(plan: plan, status: runs, now: t0))
-        // One that only leaves out the stop isn't taken for calling there.
-        #expect(try made.resolved(in: Transitous.parse(trip: trip(middleCancelled: true), now: t0)).destinationStopID == nil)
+    }
+
+    /// The same, but the train only leaves out the stop where the user gets on, or off.
+    @Test func stopLeftOutFromTheStart() {
+        func train(_ cancelled: Set<String>, now: Date) -> TrainStatus {
+            let stops = [("a", "Astadt", 30.0), ("m", "Mstadt", 40), ("b", "Bstadt", 60), ("b2", "Bstadt", 65), ("c", "Cstadt", 90)].map { id, name, minute in
+                Stop(id: id, name: name, scheduledArrival: t0.addingTimeInterval(minute * 60), scheduledDeparture: t0.addingTimeInterval(minute * 60),
+                     passed: t0.addingTimeInterval(minute * 60) < now, cancelled: cancelled.contains(id))
+            }
+            return TrainStatus(provider: "Transitous", trainName: "RB 1", stops: stops)
+        }
+        var kept = JourneyPlan(trainName: "RB 1")
+        kept.pendingBoarding = "Astadt"
+        kept.pendingDestination = "Bstadt"
+        kept.connection = Connection(tripID: "2", name: "RE 5", headsign: nil, station: "Bstadt",
+                                     scheduledDeparture: t0.addingTimeInterval(80 * 60), expectedDeparture: nil, track: nil)
+        for (left, stop) in [(["a"], "Astadt"), (["b", "b2"], "Bstadt")] as [(Set<String>, String)] {
+            let status = train(left, now: t0)
+            var plan = kept.resolved(in: status)
+            #expect(plan.boardingStopID == "a")
+            #expect(plan.destinationStopID == "b")
+            #expect(Handover.replacesFollowed(plan: plan, status: status, now: t0))
+            // Said once, also after the app was started again.
+            let events = JourneyWatcher.events(first: status, plan: plan)
+            #expect(events == [.stopCancelled(stop: stop)])
+            #expect(plan.withoutRepeatedWarnings(events) == events)
+            #expect(plan.withoutRepeatedWarnings(events).isEmpty)
+            // On board already.
+            let later = t0.addingTimeInterval(35 * 60)
+            #expect(JourneyWatcher.events(first: train(left, now: later), plan: plan).isEmpty == (stop == "Astadt"))
+        }
+        // It calls at the other one of that name.
+        #expect(kept.resolved(in: train(["b"], now: t0)).destinationStopID == "b2")
+        #expect(JourneyWatcher.events(first: train(["m"], now: t0), plan: kept.resolved(in: train(["m"], now: t0))).isEmpty)
     }
 
     /// The train goes, but not from where the user waits, or not to the change.

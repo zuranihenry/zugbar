@@ -20,6 +20,8 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     var warnedTransferLevel: Int?
     /// Whether it was said that the train is cancelled. Live data that comes and goes doesn't make it news again.
     var warnedCancelled: Bool?
+    /// The stops, by name, of which it was said that the train leaves them out; for the same reason.
+    var warnedStops: [String]?
     /// Stops carried over from the previous train's connection, by name, until this train's stop list is known.
     public var pendingBoarding: String?
     public var pendingDestination: String?
@@ -108,6 +110,11 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
             if case .trainCancelled = event {
                 defer { warnedCancelled = true }
                 return warnedCancelled != true
+            }
+            if case .stopCancelled(let stop) = event {
+                guard warnedStops?.contains(stop) != true else { return false }
+                warnedStops = (warnedStops ?? []) + [stop]
+                return true
             }
             guard case .transferChanged(_, let transfer) = event else { return true }
             if transfer.severity == 0 {
@@ -283,10 +290,12 @@ public enum JourneyWatcher {
                       newConnection: newConnection, plan: plan, settings: settings, delays: &delays)
     }
 
-    /// The first look at a train: only that it's cancelled is news, where the user still wants to get on or off.
+    /// The first look at a train: only that it's cancelled, or doesn't stop there, is news, where the user still wants
+    /// to get on or off.
     public static func events(first status: TrainStatus, plan: JourneyPlan) -> [JourneyEvent] {
-        let isPlanned = status.stops.contains { !$0.passed && ($0.id == plan.boardingStopID || $0.id == plan.destinationStopID) }
-        return status.isCancelled && isPlanned ? [.trainCancelled(name: status.trainName ?? plan.trainName)] : []
+        let planned = status.stops.filter { !$0.passed && ($0.id == plan.boardingStopID || $0.id == plan.destinationStopID) }
+        if status.isCancelled { return planned.isEmpty ? [] : [.trainCancelled(name: status.trainName ?? plan.trainName)] }
+        return planned.filter(\.cancelled).map { .stopCancelled(stop: $0.name) }
     }
 
     /// `delays` holds the delay last notified per stop and connection, so one growing a minute at a time is

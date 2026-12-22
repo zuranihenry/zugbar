@@ -268,18 +268,21 @@ extension JourneyPlan {
             guard let id, !status.stops.contains(where: { $0.id == id }) else { return id }
             return status.stops.first { id.hasPrefix($0.id + ":") }?.id ?? id
         }
-        // Where the whole train is cancelled, it's still these stops it doesn't get to.
-        func calls(_ stop: Stop) -> Bool { !stop.cancelled || status.isCancelled }
+        // One it leaves out is still where the user wants to get on or off, unless it calls at another of that name.
+        func named(_ name: String, in stops: ArraySlice<Stop>) -> Stop? {
+            let named: [Stop] = stops.filter { StationName.same($0.name, name) }
+            return named.first { !$0.cancelled } ?? named.first
+        }
         plan.boardingStopID = migrated(plan.boardingStopID)
         plan.destinationStopID = migrated(plan.destinationStopID)
         if let pending = pendingBoarding, plan.boardingStopID == nil,
-           let stop = status.stops.first(where: { calls($0) && StationName.same($0.name, pending) }) {
+           let stop = named(pending, in: status.stops[...]) {
             plan.boardingStopID = stop.id
             plan.pendingBoarding = nil
         }
         if let pending = pendingDestination, plan.destinationStopID == nil {
             let start = status.stops.firstIndex { $0.id == plan.boardingStopID }.map { $0 + 1 } ?? 0
-            if let stop = status.stops[start...].first(where: { calls($0) && StationName.same($0.name, pending) }) {
+            if let stop = named(pending, in: status.stops[start...]) {
                 plan.destinationStopID = stop.id
                 plan.pendingDestination = nil
             }
