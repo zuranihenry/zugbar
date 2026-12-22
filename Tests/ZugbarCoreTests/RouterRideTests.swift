@@ -218,6 +218,22 @@ struct RouterRideTests {
         #expect(Array(gaps.prefix(6)) == expected)
     }
 
+    /// E.g. before the Wi-Fi's login page: a search that doesn't get through isn't one in vain.
+    @Test func aFailedSearchIsRepeatedSoon() {
+        var ride = RouterRide()
+        var searches: [Int] = []
+        for second in stride(from: 0, to: 1800, by: 3) {
+            let now = start.addingTimeInterval(Double(second))
+            ride.received(fix(Double(second) * 0.03), at: now)
+            guard ride.shouldSearch(at: now) else { continue }
+            searches.append(second)
+            // Through from the seventh on, on a Wi-Fi with a data limit.
+            if searches.count < 7 { ride.searchFailed(at: now) } else { ride.searched(found: false, at: now, savesData: true) }
+        }
+        let gaps: [Int] = zip(searches.dropFirst(), searches).map { $0 - $1 }
+        #expect(gaps == [15, 30, 60, 120, 120, 120, 900])
+    }
+
     @Test func aStopOnTheWayBringsTheNextSearchForward() {
         var ride = RouterRide()
         ride.received(fix(0), at: start)

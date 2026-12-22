@@ -1422,9 +1422,17 @@ final class TrainMonitor {
         guard let fix = ride.freshFix(at: Date()), let heading = ride.heading,
               manualTarget == nil, status == nil, provider == nil
         else { return }
-        let train = try? await client.train(at: fix, heading: heading, excluding: ride.rejected)
+        let train: NearbyTrain?
+        do {
+            train = try await client.train(at: fix, heading: heading, excluding: ride.rejected)
+        } catch {
+            // Ended by a restart, e.g. Reload: the next one is due right away.
+            if !Task.isCancelled { ride.searchFailed(at: Date()) }
+            return
+        }
+        guard !Task.isCancelled else { return }
         ride.searched(found: train != nil, at: Date(), savesData: DataSaver.shared.isOn)
-        guard let train, !Task.isCancelled, manualTarget == nil, status == nil, provider == nil else { return }
+        guard let train, manualTarget == nil, status == nil, provider == nil else { return }
         // Not a manual target: that would be remembered after leaving the train and keep a portal from taking over.
         let pick = RouterRide.Pick(tripID: train.tripID, label: train.name)
         ride.picked(pick)

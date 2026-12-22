@@ -33,6 +33,7 @@ public struct RouterRide: Sendable {
     public private(set) var rejected: Set<String> = []
     private var nextSearch: Date?
     private var searchDelay: TimeInterval = 15
+    private var failedSearches = Backoff(first: 15, longest: 120)
     /// The longest wait between two searches in vain.
     private static let longDelay: TimeInterval = 15 * 60
     private var standsSince: Date?
@@ -126,9 +127,13 @@ public struct RouterRide: Sendable {
     /// `savesData` right away.
     public mutating func searched(found: Bool, at now: Date, savesData: Bool = false) {
         if found { resetSearch(); return }
+        failedSearches.succeeded()
         nextSearch = now.addingTimeInterval(savesData ? Self.longDelay : searchDelay)
         searchDelay = searchDelay >= 120 ? Self.longDelay : searchDelay * 2
     }
+
+    /// The search didn't get through, which says nothing about the trains here and costs little: again soon.
+    public mutating func searchFailed(at now: Date) { nextSearch = now.addingTimeInterval(failedSearches.failed()) }
 
     /// The user looks at the app, so searching is worth it again.
     public mutating func lookAgain() { resetSearch() }
@@ -202,6 +207,7 @@ public struct RouterRide: Sendable {
     private mutating func resetSearch() {
         nextSearch = nil
         searchDelay = 15
+        failedSearches.succeeded()
     }
 }
 
