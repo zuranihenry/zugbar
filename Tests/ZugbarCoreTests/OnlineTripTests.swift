@@ -171,6 +171,27 @@ struct RenumberedTripTests {
         #expect(try await transitous.fetch().trainName == "ICE 9701")
     }
 
+    /// Its trip known from the list of live trains, a typed train is only searched once that's gone.
+    @Test func aKnownTrainIsSearchedOnlyWhenItsTripIsGone() async throws {
+        let reloaded = Counter(), searches = Counter()
+        let (new, trip) = (map("new", "ICE 9703"), trip)
+        let loader: DataLoader = { url in
+            if url.path.hasSuffix("map/trips") {
+                await searches.increment()
+                return new
+            }
+            if url.query?.contains("tripId=listed") == true, await reloaded.value > 0 { throw ProviderError.badStatus(404) }
+            return trip
+        }
+        await Transitous.remember("ICE 9703", tripID: "listed", until: Date().addingTimeInterval(60 * 60))
+        let transitous = Transitous(query: "ICE 9703", loader: loader)
+        _ = try await transitous.fetch()
+        #expect(await searches.value == 0)
+        await reloaded.increment()
+        _ = try await transitous.fetch()
+        #expect(await searches.value == 1)
+    }
+
     /// A trip that keeps answering 404 waits like a train that isn't running, without a map download per update.
     @Test func aDeadTripIsNotSearchedOnEveryUpdate() async throws {
         let searches = Counter()

@@ -411,9 +411,12 @@ final class TrainMonitor {
         let name = trainDraft.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return manualTarget = nil }
         history.record(.train(name))
-        // Looked for by its name, a map of all trains would be loaded for it.
-        if let known = picker.liveTrain(named: name) { return follow(known) }
-        follow(.name(name))
+        guard let known = picker.liveTrain(named: name) else { return follow(.name(name)) }
+        // Without another map of all trains to find it. Still by name, so it's searched when Transitous renumbers trips.
+        Task {
+            await Transitous.remember(known.name, tripID: known.tripID, until: Date().addingTimeInterval(60 * 60))
+            follow(.name(known.name))
+        }
     }
 
     private func follow(_ target: ManualTarget) {
