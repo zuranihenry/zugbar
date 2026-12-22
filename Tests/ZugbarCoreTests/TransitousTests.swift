@@ -54,6 +54,30 @@ struct TransitousTests {
         #expect(stops.map(\.trackChanged) == [false, true, false])
     }
 
+    /// Some timetables have "Gl. 1" where the live data says "1": the same track, with or without live data.
+    @Test func aTrackIsItsNumber() throws {
+        let trip = Data(#"""
+        {"legs":[{"mode":"LONG_DISTANCE","displayName":"IC 1",
+          "from":{"name":"Ahornstadt Hbf","track":"1","scheduledTrack":"Gl. 1"},
+          "intermediateStops":[{"name":"Buchenweiler","track":"7","scheduledTrack":"Gl. 8"},{"name":"Dornheim","scheduledTrack":"Gl.11"},
+            {"name":"Erlenau","track":"2","scheduledTrack":"Gleis 2"}],
+          "to":{"name":"Eibental","track":"Fern 5","scheduledTrack":"Gleis"}}]}
+        """#.utf8)
+        let stops = try Transitous.parse(trip: trip, now: utc("2099-01-01T00:00:00Z")).stops
+        #expect(stops.map(\.track) == ["1", "7", "11", "2", "Fern 5"])
+        #expect(stops.map(\.scheduledTrack) == ["1", "8", "11", "2", "Gleis"])
+        #expect(stops.dropLast().map(\.trackChanged) == [false, true, false, false])
+
+        // On departure boards and as the train to change to, too.
+        let board = Data(#"{"stopTimes":[{"mode":"REGIONAL_RAIL","tripId":"a","displayName":"RE 1","place":{"name":"Dornheim","scheduledTrack":"Gl. 3"}}]}"#.utf8)
+        #expect(try TransitousClient.parseDepartures(board).map(\.track) == ["3"])
+        let plan = Data(#"""
+        {"itineraries":[{"legs":[{"mode":"REGIONAL_RAIL","tripId":"a","displayName":"RE 1",
+          "from":{"name":"Dornheim","scheduledTrack":"Gleis 3"},"to":{"name":"Eibental"}}]}]}
+        """#.utf8)
+        #expect(try TransitousClient.parseRoutes(plan, station: "Dornheim").first?.map(\.track) == ["3"])
+    }
+
     @Test func parsesDepartureBoard() throws {
         let departures = try TransitousClient.parseDepartures(fixture("transitous_stoptimes"))
         #expect(!departures.isEmpty)

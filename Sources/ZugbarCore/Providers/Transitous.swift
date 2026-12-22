@@ -252,8 +252,8 @@ public actor Transitous: TrainProvider {
                 expectedArrival: place.arrival,
                 scheduledDeparture: place.scheduledDeparture,
                 expectedDeparture: place.departure,
-                track: place.track ?? place.scheduledTrack,
-                scheduledTrack: place.scheduledTrack,
+                track: (place.track ?? place.scheduledTrack)?.number,
+                scheduledTrack: place.scheduledTrack?.number,
                 passed: (place.departure ?? place.arrival).map { $0 <= now } ?? false,
                 coordinate: Coordinate(place.lat, place.lon),
                 cancelled: tripCancelled || place.cancelled == true
@@ -330,10 +330,21 @@ public actor Transitous: TrainProvider {
         let departure: Date?
         let scheduledArrival: Date?
         let scheduledDeparture: Date?
-        let track: String?
-        let scheduledTrack: String?
+        let track: Track?
+        let scheduledTrack: Track?
         let lat: Double?
         let lon: Double?
         let cancelled: Bool?
+    }
+
+    /// A track without the word for it: some timetables have "Gl. 1" where the live data says "1", which isn't
+    /// another track.
+    struct Track: Decodable {
+        let number: String
+
+        init(from decoder: Decoder) throws {
+            number = try decoder.singleValueContainer().decode(String.self)
+                .replacingOccurrences(of: #"^Gl(eis|\.)? ?(?=\d)"#, with: "", options: .regularExpression)
+        }
     }
 }

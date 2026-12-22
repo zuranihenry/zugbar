@@ -149,7 +149,7 @@ public struct TransitousClient: Sendable {
                     headsign: stopTime.headsign.map(StationName.tidy),
                     scheduled: stopTime.place.scheduledDeparture,
                     expected: stopTime.place.departure,
-                    track: stopTime.place.track ?? stopTime.place.scheduledTrack,
+                    track: (stopTime.place.track ?? stopTime.place.scheduledTrack)?.number,
                     cancelled: stopTime.cancelled ?? false,
                     realTime: stopTime.realTime ?? false,
                     isRegional: regionalModes.contains(stopTime.mode),
