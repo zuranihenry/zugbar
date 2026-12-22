@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+@testable import ZugbarCore
+
+/// All ICEs share a Wi-Fi name: the Mac joins the one across the platform, too.
+struct OtherTrainTests {
+    let start = utc("2026-06-12T16:00:00Z")
+    let astadt = Coordinate(latitude: 50.0, longitude: 10.0)
+
+    func minutes(_ value: Double) -> Date { start.addingTimeInterval(value * 60) }
+
+    func ice(_ name: String = "ICE 9203", speed: Int? = nil, at position: Coordinate? = nil, passed: Bool = false) -> TrainStatus {
+        TrainStatus(provider: "DB", trainName: name, speed: speed, stops: [
+            Stop(id: "a", name: "Astadt", scheduledDeparture: minutes(15), passed: passed),
+            Stop(id: "b", name: "Bstadt", scheduledArrival: minutes(30)),
+        ], position: position)
+    }
+
+    var plan: JourneyPlan {
+        var plan = JourneyPlan(trainName: "ICE 9201", boardingStopID: "x", destinationStopID: "y")
+        plan.connection = Connection(tripID: "t", name: "RB 9202", headsign: nil, station: "Bstadt",
+                                     scheduledDeparture: minutes(40), expectedDeparture: nil, track: nil)
+        return plan
+    }
+
+    @Test func aRideCountsByTimeAndDistance() {
+        func isRidden(_ first: TrainStatus, _ status: TrainStatus, after: Double) -> Bool {
+            var other = OtherTrain(first, name: "ICE 9203", at: start)
+            return other.isRidden(status, at: minutes(after))
+        }
+        let far = Coordinate(latitude: 50.1, longitude: 10.0)
+        #expect(!isRidden(ice(at: astadt), ice(at: far), after: 4))
+        #expect(isRidden(ice(at: astadt), ice(at: far), after: 5))
+        #expect(!isRidden(ice(at: astadt), ice(speed: 100, at: astadt), after: 20))
+        // Without a place, by its stops or speed.
+        #expect(!isRidden(ice(), ice(), after: 20))
+        #expect(isRidden(ice(), ice(passed: true), after: 20))
+        #expect(isRidden(ice(), ice(speed: 100), after: 20))
+    }
+
+    @Test func theNextTracksWiFiPutsTheOwnTrainAside() {
+        var watch = OtherTrainWatch()
+        func met(_ status: TrainStatus, isMeant: Bool = false, isPlanned: Bool = false, at minute: Double) -> OtherTrainWatch.Step {
+            watch.met(status, follows: minute == 0, isMeant: isMeant, isPlanned: isPlanned, at: minutes(minute))
+        }
+        #expect(met(ice(speed: 0, at: astadt), at: 0) == .putAside)
+        for minute in 1...20 { #expect(met(ice(speed: 0, at: astadt), at: Double(minute)) == .unchanged) }
+        // Back on the own train's.
+        #expect(met(ice("ICE 9201"), isMeant: true, at: 21) == .takeBack)
+        #expect(met(ice("ICE 9201"), isMeant: true, at: 22) == .leads)
+    }
+
+    @Test func whoRidesOrPlansTheOtherTrainIsOnIt() {
+        var ridden = OtherTrainWatch()
+        #expect(ridden.met(ice(at: astadt), follows: true, isMeant: false, isPlanned: false, at: start) == .putAside)
+        let far = Coordinate(latitude: 50.2, longitude: 10.0)
+        #expect(ridden.met(ice(at: far), follows: false, isMeant: false, isPlanned: false, at: minutes(6)) == .leads)
+        #expect(ridden.met(ice(at: far), follows: false, isMeant: false, isPlanned: false, at: minutes(7)) == .leads)
+
+        var planned = OtherTrainWatch()
+        #expect(planned.met(ice(), follows: true, isMeant: false, isPlanned: true, at: start) == .putAside)
+        #expect(planned.met(ice(), follows: false, isMeant: false, isPlanned: true, at: minutes(1)) == .leads)
+    }
+
+    /// Nothing followed: the portal leads as before.
+    @Test func thePortalLeadsWithoutAnythingFollowed() {
+        var watch = OtherTrainWatch()
+        #expect(watch.met(ice(), follows: false, isMeant: false, isPlanned: false, at: start) == .leads)
+        var unnamed = ice()
+        unnamed.trainName = nil
+        #expect(watch.met(unnamed, follows: true, isMeant: false, isPlanned: false, at: start) == .unchanged)
+    }
+
+    /// Its Wi-Fi comes and goes on the way, and each time the own train is followed again.
+    @Test func aRideCountsAcrossGapsInItsWiFi() {
+        var watch = OtherTrainWatch()
+        var steps: [OtherTrainWatch.Step] = []
+        for minute in 0...3 {
+            let place = Coordinate(latitude: 50.0 + Double(minute) * 0.05, longitude: 10.0)
+            steps.append(watch.met(ice(at: place), follows: true, isMeant: false, isPlanned: false, at: minutes(Double(minute) * 2)))
+            watch.tookBack()
+        }
+        #expect(steps == [.putAside, .putAside, .putAside, .leads])
+    }
+
+    @Test func theFollowedTrainAndThoseAfterItAreMeant() {
+        #expect(Handover.isMeant("ICE 9201", target: "ICE 9201 → Bstadt", plan: nil, now: start))
+        #expect(Handover.isMeant("ICE 9201", target: nil, plan: plan, now: start))
+        #expect(Handover.isMeant("RB 9202", target: nil, plan: plan, now: start))
+        #expect(!Handover.isMeant("ICE 9203", target: "ICE 9201", plan: plan, now: start))
+        #expect(!Handover.isMeant("ICE 9203", target: nil, plan: nil, now: start))
+    }
+
+    @Test func aTrainStandingAtThePlatformDoesntTakeOver() {
+        let awaited = TrainStatus(provider: "Transitous", trainName: "ICE 9201", stops: [
+            Stop(id: "x", name: "Astadt", scheduledDeparture: minutes(15)), Stop(id: "y", name: "Bstadt", scheduledArrival: minutes(30)),
+        ])
+        func standsBy(_ portal: TrainStatus, at minute: Double = 0) -> Bool {
+            Handover.isStandingBy(portal, shown: awaited, target: "ICE 9201", plan: plan, now: minutes(minute))
+        }
+        #expect(standsBy(ice(speed: 0)))
+        #expect(standsBy(ice()))
+        #expect(!standsBy(ice(speed: 60)))
+        #expect(!standsBy(ice("ICE 9201", speed: 0)))
+        // The awaited train is gone.
+        #expect(!standsBy(ice(speed: 0), at: 20))
+    }
+}

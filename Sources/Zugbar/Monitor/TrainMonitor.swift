@@ -81,6 +81,7 @@ final class TrainMonitor {
             guard demoMode != oldValue else { return }
             // The demo train would replace the real plan; it comes back, and the demo state goes, when demo mode ends.
             if demoMode {
+                takeBackFollowed()
                 stashedPlan = journey.plan
             } else {
                 lost()
@@ -115,13 +116,18 @@ final class TrainMonitor {
     var manualTarget: ManualTarget? = TrainMonitor.loadTarget() {
         didSet {
             guard manualTarget != oldValue else { return }
-            UserDefaults.standard.set(try? JSONEncoder().encode(manualTarget), forKey: "manualTarget")
+            if savesTarget { saveTarget() }
             if manualTarget != nil { ride.superseded() }
             lookupOutages = 0
             if restartsOnTargetChange { restart() }
         }
     }
     @ObservationIgnored private var restartsOnTargetChange = true
+    @ObservationIgnored private var savesTarget = true
+    /// What was followed, while the portal of another train answers; its plan is put aside in `journey`. What's saved
+    /// stays as it is.
+    @ObservationIgnored private var aside: (target: ManualTarget?, onBoardTrain: (name: String, until: Date)?)?
+    @ObservationIgnored private var otherTrain = OtherTrainWatch()
     /// The train the user changed from at the plan's destination. Its portal is ignored for a while,
     /// so the Wi-Fi still reaching the platform doesn't pull tracking back to it.
     @ObservationIgnored private var leftTrain: (name: String, at: Date)?
@@ -331,6 +337,7 @@ final class TrainMonitor {
             trips.finish()
             onBoardTrain = nil
             lost()
+            takeBackFollowed()
             restart()
         case nil: break
         }
@@ -665,18 +672,71 @@ final class TrainMonitor {
                                         json: PortalRecorder.wrap(URLSession.portal.jsonLoader))
         var answer = await Self.firstResponding(portals)
         if answer == nil, let first = try? await phone.trainProvider.fetch() { answer = (phone.trainProvider, first) }
-        guard let (found, first) = answer, !Task.isCancelled, !isLeftBehind(first) else { return false }
+        guard !Task.isCancelled else { return false }
+        if answer == nil, provider == nil, aside != nil { otherPortalGone() }
+        guard let (found, first) = answer, !isLeftBehind(first),
+              !Handover.isStandingBy(first, shown: status, target: manualTarget?.label, plan: journey.plan, now: Date())
+        else { return false }
         if first.stops.isEmpty { await rememberTrip(of: first) }
         guard !Task.isCancelled else { return false }
         provider = found
         ride.superseded()
-        // The portal leads from now on. A search from before boarding, or the train itself followed while waiting for
-        // it, shouldn't come back once this train's Wi-Fi is gone: it's then followed online only to the destination.
-        if manualTarget != nil, first.trainName != nil {
-            quietlySetTarget(nil)
-        }
         apply(first)
         return true
+    }
+
+    /// The portal of a train answers. It leads from now on if it's the one followed: a search from before boarding, or
+    /// the train itself followed while waiting for it, shouldn't come back once this train's Wi-Fi is gone, as it's
+    /// then followed online only to the destination. Another train's only leads once the user rides it.
+    private func met(_ portal: TrainStatus) {
+        guard let name = portal.trainName else { return }
+        let now = Date()
+        var follows = manualTarget != nil
+        if let plan = journey.plan, let onBoardTrain, TrainName.same(onBoardTrain.name, plan.trainName) { follows = true }
+        let isMeant = Handover.isMeant(name, target: (aside?.target ?? manualTarget)?.label, plan: journey.planAside ?? journey.plan, now: now)
+        switch otherTrain.met(portal, follows: follows, isMeant: isMeant, isPlanned: journey.plan != nil, at: now) {
+        case .leads:
+            forgetFollowed()
+        case .putAside:
+            aside = (manualTarget, onBoardTrain)
+            onBoardTrain = nil
+            savesTarget = false
+            quietlySetTarget(nil)
+            savesTarget = true
+            journey.putAside()
+        case .takeBack:
+            takeBackFollowed()
+            forgetFollowed()
+        case .unchanged: break
+        }
+    }
+
+    private func forgetFollowed() {
+        journey.forgetAside()
+        if manualTarget != nil { quietlySetTarget(nil) }
+        guard aside != nil else { return }
+        aside = nil
+        saveTarget()
+    }
+
+    private func takeBackFollowed() {
+        guard let aside else { return }
+        self.aside = nil
+        otherTrain.tookBack()
+        onBoardTrain = aside.onBoardTrain
+        journey.takeBack()
+        quietlySetTarget(aside.target)
+    }
+
+    /// The other train is gone without the user having ridden it, unless they planned to.
+    private func otherPortalGone() {
+        if journey.plan != nil { return forgetFollowed() }
+        lost()
+        takeBackFollowed()
+    }
+
+    private func saveTarget() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(manualTarget), forKey: "manualTarget")
     }
 
     /// The portal has no trip, and the train was followed online by its trip until now: its stops are looked up by
@@ -774,6 +834,10 @@ final class TrainMonitor {
             // A picked trip won't run again; a train name might tomorrow.
             if case .trip = manualTarget { quietlySetTarget(nil) }
         } else if (isOnline && error.isTransientNetwork) ? !staysUp(after: failures) : failures >= 4 {
+            if aside != nil {
+                otherPortalGone()
+                return restart()
+            }
             if arrivedAsWiFiWent { return followConnection() }
             // A portal that stops answering mid-trip is like a dropped Wi-Fi: the train stays up, and is looked for
             // again right away, on its portal and else online.
@@ -1017,6 +1081,7 @@ final class TrainMonitor {
     private func apply(_ newStatus: TrainStatus) {
         guard !Task.isCancelled else { return }
         lookupOutages = 0
+        if !newStatus.isOnline, !demoMode { met(newStatus) }
         var newStatus = newStatus
         let anotherTrain = status?.trainName.flatMap { old in newStatus.trainName.map { !TrainName.same(old, $0) } } ?? false
         if anotherTrain { gpsFilter = GPSFilter() }

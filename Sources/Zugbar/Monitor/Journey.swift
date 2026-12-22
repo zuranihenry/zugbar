@@ -8,7 +8,7 @@ import ZugbarCore
 @Observable
 final class Journey {
     var plan: JourneyPlan? = Journey.load(JourneyPlan.self, key: "journeyPlan") {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(plan), forKey: "journeyPlan") }
+        didSet { if savesPlan { savePlan() } }
     }
     var notificationSettings = Journey.load(NotificationSettings.self, key: "notificationSettings") ?? NotificationSettings() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(notificationSettings), forKey: "notificationSettings") }
@@ -31,6 +31,12 @@ final class Journey {
     @ObservationIgnored private var notifiedDelays: [String: Int] = [:]
     /// Reminders already sent, so a delay or a source switch crossing the same mark again doesn't repeat them.
     @ObservationIgnored private var sentReminders: Set<String> = []
+    /// The plan for the train the user is on, or waits for, with what was notified about it, while the portal of another
+    /// one answers: maybe only the one across the platform. What's saved stays as it is.
+    @ObservationIgnored private var aside: (
+        plan: JourneyPlan?, snapshot: (status: TrainStatus, time: Date, connection: Connection?)?, delays: [String: Int], reminders: Set<String>
+    )?
+    @ObservationIgnored private var savesPlan = true
     @ObservationIgnored private var connectionRefreshed: Date?
     /// When a shared connection's trips are looked for next.
     @ObservationIgnored private var sharedRetry: Date?
@@ -178,6 +184,36 @@ final class Journey {
 
     func clear() { plan = nil }
 
+    private func savePlan() { UserDefaults.standard.set(try? JSONEncoder().encode(plan), forKey: "journeyPlan") }
+
+    var planAside: JourneyPlan? { aside?.plan }
+
+    func putAside() {
+        aside = (plan, lastSnapshot, notifiedDelays, sentReminders)
+        savesPlan = false
+        plan = nil
+        savesPlan = true
+        lastSnapshot = nil
+    }
+
+    /// Back to the plan put aside, unless there's a new one.
+    func takeBack() {
+        guard let aside else { return }
+        self.aside = nil
+        guard plan == nil else { return }
+        plan = aside.plan
+        lastSnapshot = aside.snapshot
+        notifiedDelays = aside.delays
+        sentReminders = aside.reminders
+    }
+
+    /// The user is on the other train.
+    func forgetAside() {
+        guard aside != nil else { return }
+        aside = nil
+        savePlan()
+    }
+
     /// Changes the plan for the train shown; an empty plan is dropped.
     func update(_ change: (inout JourneyPlan) -> Void) {
         let status = status()
@@ -203,7 +239,9 @@ final class Journey {
             self.plan = nil
         } else {
             var updated = plan.resolved(in: newStatus)
-            if let old = previous ?? lastSnapshot?.status { updated = updated.remapped(from: old, to: newStatus) }
+            // Shown until now may have been another train, e.g. the one across the platform.
+            let shown = previous.flatMap { $0.trainName.map { TrainName.same($0, name) } == true ? $0 : nil }
+            if let old = shown ?? lastSnapshot?.status { updated = updated.remapped(from: old, to: newStatus) }
             if onBoard { updated.noteOnBoard(at: now()) }
             if updated != plan { self.plan = updated }
         }
