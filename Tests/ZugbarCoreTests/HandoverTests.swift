@@ -388,11 +388,19 @@ struct HandoverTests {
 
     @Test func aTrainChosenByNameIsMeantForThatDay() {
         let name = Handover.Target.name("ICE 1356"), trip = Handover.Target.trip(id: "t", label: "ICE 1356")
-        #expect(!name.isOver(chosen: now, now: minutes(14 * 60)))
-        #expect(name.isOver(chosen: now, now: minutes(23 * 60)))
-        #expect(!trip.isOver(chosen: now, now: minutes(23 * 60)))
+        #expect(!name.isOver(chosen: now, plan: nil, now: minutes(14 * 60)))
+        #expect(name.isOver(chosen: now, plan: nil, now: minutes(23 * 60)))
+        #expect(!trip.isOver(chosen: now, plan: nil, now: minutes(23 * 60)))
         // From before the time was kept.
-        #expect(!name.isOver(chosen: nil, now: now))
+        #expect(!name.isOver(chosen: nil, plan: nil, now: now))
+        // With a plan for the day after.
+        var tomorrow = plan
+        tomorrow.updated = now
+        tomorrow.plannedArrival = minutes(24 * 60)
+        #expect(!name.isOver(chosen: now, plan: tomorrow, now: minutes(23 * 60)))
+        #expect(name.isOver(chosen: now, plan: tomorrow, now: minutes(31 * 60)))
+        tomorrow.trainName = "ICE 599"
+        #expect(name.isOver(chosen: now, plan: tomorrow, now: minutes(23 * 60)))
     }
 
     @Test func planFollowsTheTrainFromItsPortalToTransitous() {

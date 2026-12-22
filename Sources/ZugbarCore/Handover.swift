@@ -9,9 +9,11 @@ public enum Handover {
         case trip(id: String, label: String)
 
         /// A train chosen by its name is meant for that day: by the next one, it's not the one that was meant.
-        /// A trip runs only once. `chosen` is nil from before that was kept.
-        public func isOver(chosen: Date?, now: Date) -> Bool {
-            guard case .name = self, let chosen else { return false }
+        /// A trip runs only once. `chosen` is nil from before that was kept. With a `plan` for it, e.g. from a shared
+        /// connection for the day after, it's meant as long as that is.
+        public func isOver(chosen: Date?, plan: JourneyPlan?, now: Date) -> Bool {
+            guard case .name(let name) = self, let chosen else { return false }
+            if let plan, TrainName.same(plan.trainName, name), !plan.isOver(at: now) { return false }
             return now.timeIntervalSince(chosen) > 18 * 60 * 60
         }
     }

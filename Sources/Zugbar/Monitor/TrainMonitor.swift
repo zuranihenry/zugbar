@@ -26,9 +26,9 @@ final class TrainMonitor {
             }
         }
 
-        func isOver(chosen: Date?) -> Bool {
+        func isOver(chosen: Date?, plan: JourneyPlan?) -> Bool {
             guard case .name(let name) = self else { return false }
-            return Handover.Target.name(name).isOver(chosen: chosen, now: Date())
+            return Handover.Target.name(name).isOver(chosen: chosen, plan: plan, now: Date())
         }
     }
 
@@ -409,7 +409,14 @@ final class TrainMonitor {
         history.record(.train(name))
         // Looked for by its name, a map of all trains would be loaded for it.
         if let known = picker.liveTrain(named: name) { return follow(known) }
-        manualTarget = .name(name)
+        follow(.name(name))
+    }
+
+    private func follow(_ target: ManualTarget) {
+        guard manualTarget == target else { return manualTarget = target }
+        // Chosen again: meant from now on, and looked for right away.
+        saveTarget()
+        restart()
     }
 
     var suggestions: [TrainHistory.Item] { history.suggestions(at: now) }
@@ -639,7 +646,7 @@ final class TrainMonitor {
                           search.tripID == journey.plan?.connection?.tripID, Date().timeIntervalSince(search.at) > 120 {
                     // The search for the next train failed without network, e.g. right after waking: again.
                     followConnection()
-                } else if status == nil, manualTarget?.isOver(chosen: targetChosen) == true {
+                } else if status == nil, manualTarget?.isOver(chosen: targetChosen, plan: journey.plan) == true {
                     quietlySetTarget(nil)
                     lookupMessage = nil
                 } else if let manualTarget {
