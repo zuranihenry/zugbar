@@ -31,6 +31,9 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     public var plannedArrival: Date?
     /// When the user was last seen on board on this journey, by a train's portal or its router's GPS.
     public var boarded: Date?
+    /// When the train followed now gets the user to where they get off, or in at its last stop: a replacement can be
+    /// hours after `plannedArrival`.
+    public var trainArrival: Date?
 
     /// The trains still to change to, in order: the connection and those after it.
     public var route: [Connection] {
@@ -55,6 +58,12 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
         if boarded.map({ now.timeIntervalSince($0) >= 10 * 60 }) ?? true { boarded = now }
     }
 
+    /// Notes when the train gets in, as `status` of it has it.
+    public mutating func noteArrival(in status: TrainStatus) {
+        let destination = status.stops.first { $0.id == destinationStopID }
+        trainArrival = destination?.arrival ?? status.stops.last?.arrival ?? trainArrival
+    }
+
     /// Whether the user rides the train themselves, rather than waiting for someone on it: they said so, `chosen`, or
     /// where they get on or what they change to, or were seen on it.
     public func isRidden(at now: Date, chosen: Situation? = nil) -> Bool {
@@ -65,7 +74,7 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     /// Whether it's of a ride long over: the same train runs again another day, and nothing of this one is meant for it.
     public func isOver(at now: Date) -> Bool {
         if isRecent(at: now) { return false }
-        if let end = [route.last?.finalArrival, plannedArrival, boarded].compactMap({ $0 }).max() {
+        if let end = [route.last?.finalArrival, plannedArrival, trainArrival, boarded].compactMap({ $0 }).max() {
             return now.timeIntervalSince(end) > 6 * 60 * 60
         }
         return updated.map { now.timeIntervalSince($0) > 18 * 60 * 60 } ?? false

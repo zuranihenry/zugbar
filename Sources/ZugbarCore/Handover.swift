@@ -224,6 +224,7 @@ public enum Handover {
             plan.route = Array(route[(index + 1)...])
         }
         plan.plannedArrival = previous?.plannedArrival ?? plan.route.last?.scheduledFinalArrival ?? connection.scheduledFinalArrival
+        plan.trainArrival = connection.finalArrival
         plan.boarded = previous?.boarded
         return plan
     }

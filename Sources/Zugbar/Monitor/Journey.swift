@@ -249,6 +249,7 @@ final class Journey {
             // Shown until now may have been another train, e.g. the one across the platform.
             let shown = previous.flatMap { $0.trainName.map { TrainName.same($0, name) } == true ? $0 : nil }
             if let old = shown ?? lastSnapshot?.status { updated = updated.remapped(from: old, to: newStatus) }
+            updated.noteArrival(in: newStatus)
             if onBoard { updated.noteOnBoard(at: now()) }
             if updated != plan { self.plan = updated }
         }

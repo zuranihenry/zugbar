@@ -355,6 +355,37 @@ struct HandoverTests {
         #expect(Handover.laterThan(connection, now: minutes(60)) == minutes(60))
     }
 
+    /// The plan lasts as long as the train followed now, however late or long after the journey first planned.
+    @Test func aPlanLastsUntilItsTrainIsIn() {
+        func hours(_ value: Double) -> Date { minutes(value * 60) }
+        // Missed in the evening, and the next train leaves in the morning.
+        var missed = JourneyPlan(trainName: "RE 1", destinationStopID: "b")
+        missed.plannedArrival = hours(2)
+        missed.updated = now
+        var early = connection
+        early.scheduledDeparture = hours(9)
+        early.finalArrival = hours(11)
+        let morning = Handover.plan(after: early, from: missed, now: now)
+        #expect(morning.plannedArrival == hours(2))
+        #expect(!morning.isOver(at: hours(8.7)))
+        #expect(morning.isOver(at: hours(18)))
+        // Hours late.
+        missed.noteArrival(in: TrainStatus(provider: "", trainName: "RE 1", stops: [
+            Stop(id: "b", name: "Bstadt", scheduledArrival: hours(2), expectedArrival: hours(8.5)),
+            Stop(id: "c", name: "Cstadt", scheduledArrival: hours(3), expectedArrival: hours(9.5)),
+        ]))
+        #expect(missed.trainArrival == hours(8.5))
+        #expect(!missed.isOver(at: hours(8.4)))
+        // On a night train with only a seat: until its last stop. A moment without stops changes nothing.
+        var night = JourneyPlan(trainName: "NJ 2")
+        night.updated = now
+        night.boarded = hours(0.5)
+        #expect(night.isOver(at: hours(11)))
+        night.noteArrival(in: TrainStatus(provider: "", trainName: "NJ 2", stops: [Stop(id: "z", name: "Zstadt", scheduledArrival: hours(12))]))
+        night.noteArrival(in: TrainStatus(provider: "", trainName: "NJ 2"))
+        #expect(!night.isOver(at: hours(11)))
+    }
+
     @Test func aTrainChosenByNameIsMeantForThatDay() {
         let name = Handover.Target.name("ICE 1356"), trip = Handover.Target.trip(id: "t", label: "ICE 1356")
         #expect(!name.isOver(chosen: now, now: minutes(14 * 60)))
