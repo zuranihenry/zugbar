@@ -567,6 +567,45 @@ final class Tally: @unchecked Sendable {
     func add() { lock.withLock { value += 1 } }
 }
 
+struct RestingPortalTests {
+    private struct Portal: TrainProvider {
+        let name = "DB"
+        let answer: @Sendable () throws -> TrainStatus
+        func fetch() async throws -> TrainStatus { try answer() }
+    }
+
+    /// Asked every 15 s for `minutes`; when, in seconds.
+    private func asked(minutes: Int, answers: @escaping @Sendable (Int) -> Bool) async -> [Int] {
+        let memory = PortalMemory(tries: 4)
+        var asked: [Int] = []
+        for second in stride(from: 0, through: minutes * 60, by: 15) {
+            let tally = Tally()
+            let portal = Portal {
+                tally.add()
+                guard answers(second) else { throw URLError(.timedOut) }
+                return TrainStatus(provider: "DB")
+            }
+            // A new provider each time, as the app makes them.
+            let resting = RestingPortal(portal, memory: memory, clock: { Date(timeIntervalSince1970: Double(second)) })
+            _ = try? await resting.fetch()
+            if tally.count > 0 { asked.append(second) }
+        }
+        return asked
+    }
+
+    @Test func leftAloneLongerAndLongerWhereItNeverAnswers() async {
+        #expect(await asked(minutes: 12) { _ in false } == [0, 15, 30, 45, 105, 225, 465])
+    }
+
+    /// Silent from the third minute to the 20th.
+    @Test func askedAtLeastOnceAMinuteOnItsTrain() async {
+        let times = await asked(minutes: 30) { $0 <= 120 || $0 >= 20 * 60 }
+        let gaps: [Int] = zip(times.dropFirst(), times).map { $0 - $1 }
+        #expect((gaps.max() ?? .max) <= 60)
+        #expect(times.first { $0 >= 20 * 60 } == 20 * 60)
+    }
+}
+
 struct DetectionTests {
     @Test func onlyTheReachablePortalAnswers() async {
         let loader: DataLoader = { url in

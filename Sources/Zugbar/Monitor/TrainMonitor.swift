@@ -170,6 +170,9 @@ final class TrainMonitor {
     @ObservationIgnored private var networkJoined = Date()
     /// The DHCP domains when last joining a network: path updates also come from VPNs and lease renewals.
     @ObservationIgnored private var networkDomains: [String] = []
+    @ObservationIgnored private var networkRouter: String?
+    @ObservationIgnored private var wasOffline = false
+    @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
     private let pathMonitor = NWPathMonitor()
     private let client: TransitousClient
 
@@ -206,9 +209,11 @@ final class TrainMonitor {
         startPhone()
         restart()
         // Boarding means joining a new network; look for a portal right away.
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let isConnected = path.status == .satisfied
             Task { @MainActor in
                 guard let self, !self.demoMode else { return }
+                self.askPortalsOnNewNetwork(isConnected: isConnected)
                 let domains = OnboardNetwork.dhcpDomains
                 if domains != self.networkDomains {
                     self.networkDomains = domains
@@ -223,6 +228,19 @@ final class TrainMonitor {
             }
         }
         pathMonitor.start(queue: .global(qos: .utility))
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in Providers.joinedNetwork() }
+    }
+
+    /// Not every train's Wi-Fi has a DHCP domain to tell it by. Asking its portals once too often costs little; left
+    /// alone, a train would be missed.
+    private func askPortalsOnNewNetwork(isConnected: Bool) {
+        guard isConnected else { return wasOffline = true }
+        let router = OnboardNetwork.router
+        if wasOffline || router != networkRouter { Providers.joinedNetwork() }
+        wasOffline = false
+        networkRouter = router
     }
 
     /// A static monitor for rendering screenshots; doesn't poll.
@@ -355,7 +373,16 @@ final class TrainMonitor {
     /// Reload: also brings back an on-board train the user stopped tracking.
     func refresh() {
         dismissedTrain = nil
+        Providers.joinedNetwork()
+        ride.lookAgain()
         restart()
+    }
+
+    /// The user looks for their train: portals left alone and the search by GPS get another try.
+    func lookAgain() {
+        guard status == nil, !isSnapshot else { return }
+        Providers.joinedNetwork()
+        ride.lookAgain()
     }
 
     // MARK: - Manual tracking
