@@ -257,11 +257,18 @@ final class Journey {
 
     func notifyChanges(to newStatus: TrainStatus, strings: Strings) {
         defer { lastSnapshot = (newStatus, plan?.connection) }
-        guard var plan, let last = lastSnapshot, last.status.trainName == newStatus.trainName else { return }
-        let events = plan.withoutRepeatedWarnings(JourneyWatcher.events(
-            old: last.status, oldConnection: last.connection, new: newStatus, newConnection: plan.connection, plan: plan,
-            settings: notificationSettings, delays: &notifiedDelays
-        ))
+        guard var plan else { return }
+        var events: [JourneyEvent]
+        if let last = lastSnapshot {
+            guard last.status.trainName == newStatus.trainName else { return }
+            events = JourneyWatcher.events(
+                old: last.status, oldConnection: last.connection, new: newStatus, newConnection: plan.connection, plan: plan,
+                settings: notificationSettings, delays: &notifiedDelays
+            )
+        } else {
+            events = JourneyWatcher.events(first: newStatus, plan: plan)
+        }
+        events = plan.withoutRepeatedWarnings(events)
         if plan != self.plan { self.plan = plan }
         post(events, of: newStatus, plan: plan, strings: strings)
     }

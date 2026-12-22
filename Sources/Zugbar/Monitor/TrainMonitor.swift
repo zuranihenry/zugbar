@@ -962,9 +962,7 @@ final class TrainMonitor {
     func takeNextTrain() {
         guard let plan = journey.plan else { return }
         let leg: Connection
-        // Before getting on a train that's cancelled, that's the one to replace.
-        let isBoardingCancelled = status?.isCancelled == true && journey.boarding != nil
-        let following = plan.connection == nil || isBoardingCancelled
+        let following = Handover.replacesFollowed(plan: plan, status: status, now: Date())
         if let connection = plan.connection, !following {
             leg = connection
         } else if let status, let boarding = status.stops.first(where: { $0.id == plan.boardingStopID }),

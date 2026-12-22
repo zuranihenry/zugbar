@@ -18,6 +18,8 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     /// The worst transfer state already notified for the current connection. Optional so plans saved
     /// by older versions still load.
     var warnedTransferLevel: Int?
+    /// Whether it was said that the train is cancelled. Live data that comes and goes doesn't make it news again.
+    var warnedCancelled: Bool?
     /// Stops carried over from the previous train's connection, by name, until this train's stop list is known.
     public var pendingBoarding: String?
     public var pendingDestination: String?
@@ -97,6 +99,10 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     /// Comfortable again after "at risk" or "cancelled" is an all-clear, sent once, and later warnings count anew.
     public mutating func withoutRepeatedWarnings(_ events: [JourneyEvent]) -> [JourneyEvent] {
         events.filter { event in
+            if case .trainCancelled = event {
+                defer { warnedCancelled = true }
+                return warnedCancelled != true
+            }
             guard case .transferChanged(_, let transfer) = event else { return true }
             if transfer.severity == 0 {
                 // Not after just "tight": the change was never in doubt, and that's where a delay swings back and forth.
@@ -271,6 +277,12 @@ public enum JourneyWatcher {
                       newConnection: newConnection, plan: plan, settings: settings, delays: &delays)
     }
 
+    /// The first look at a train: only that it's cancelled is news, where the user still wants to get on or off.
+    public static func events(first status: TrainStatus, plan: JourneyPlan) -> [JourneyEvent] {
+        let isPlanned = status.stops.contains { !$0.passed && ($0.id == plan.boardingStopID || $0.id == plan.destinationStopID) }
+        return status.isCancelled && isPlanned ? [.trainCancelled(name: status.trainName ?? plan.trainName)] : []
+    }
+
     /// `delays` holds the delay last notified per stop and connection, so one growing a minute at a time is
     /// noticed once it has changed by the threshold, not only when it jumps between two updates.
     public static func events(
@@ -278,11 +290,8 @@ public enum JourneyWatcher {
         new: TrainStatus, newConnection: Connection?,
         plan: JourneyPlan, settings: NotificationSettings = NotificationSettings(), delays: inout [String: Int]
     ) -> [JourneyEvent] {
-        if new.isCancelled {
-            // Once for the train, not for each stop, and nothing about a change nobody gets to.
-            let isPlanned = new.stops.contains { !$0.passed && ($0.id == plan.boardingStopID || $0.id == plan.destinationStopID) }
-            return old.isCancelled || !isPlanned ? [] : [.trainCancelled(name: new.trainName ?? plan.trainName)]
-        }
+        // Once for the train, not for each stop, and nothing about a change nobody gets to.
+        if new.isCancelled { return old.isCancelled ? [] : events(first: new, plan: plan) }
         var events: [JourneyEvent] = []
 
         func stop(_ id: String?, in status: TrainStatus) -> Stop? {

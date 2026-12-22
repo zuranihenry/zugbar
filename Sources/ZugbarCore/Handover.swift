@@ -189,6 +189,16 @@ public enum Handover {
         connection.cancelled || isMissed(connection, arrival: arrival)
     }
 
+    /// Whether the followed train is the one to replace by a later one, rather than the connection: there's none, or
+    /// before getting on the train is cancelled, as a whole or where the user gets on or off.
+    public static func replacesFollowed(plan: JourneyPlan, status: TrainStatus?, now: Date) -> Bool {
+        guard plan.connection != nil else { return true }
+        guard let status, let boarding = status.stops.first(where: { $0.id == plan.boardingStopID }) else { return false }
+        if status.isCancelled { return true }
+        guard status.waitingStop(plan.boardingStopID, at: now) != nil else { return false }
+        return boarding.cancelled || status.stops.first { $0.id == plan.destinationStopID }?.cancelled == true
+    }
+
     /// From when on a train later than `connection` is looked for: long after it was cancelled, one still to come.
     public static func laterThan(_ connection: Connection, now: Date) -> Date {
         max((connection.departure ?? now).addingTimeInterval(60), now)
@@ -243,16 +253,18 @@ extension JourneyPlan {
             guard let id, !status.stops.contains(where: { $0.id == id }) else { return id }
             return status.stops.first { id.hasPrefix($0.id + ":") }?.id ?? id
         }
+        // Where the whole train is cancelled, it's still these stops it doesn't get to.
+        func calls(_ stop: Stop) -> Bool { !stop.cancelled || status.isCancelled }
         plan.boardingStopID = migrated(plan.boardingStopID)
         plan.destinationStopID = migrated(plan.destinationStopID)
         if let pending = pendingBoarding, plan.boardingStopID == nil,
-           let stop = status.stops.first(where: { !$0.cancelled && StationName.same($0.name, pending) }) {
+           let stop = status.stops.first(where: { calls($0) && StationName.same($0.name, pending) }) {
             plan.boardingStopID = stop.id
             plan.pendingBoarding = nil
         }
         if let pending = pendingDestination, plan.destinationStopID == nil {
             let start = status.stops.firstIndex { $0.id == plan.boardingStopID }.map { $0 + 1 } ?? 0
-            if let stop = status.stops[start...].first(where: { !$0.cancelled && StationName.same($0.name, pending) }) {
+            if let stop = status.stops[start...].first(where: { calls($0) && StationName.same($0.name, pending) }) {
                 plan.destinationStopID = stop.id
                 plan.pendingDestination = nil
             }
