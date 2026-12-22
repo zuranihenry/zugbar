@@ -62,6 +62,14 @@ struct OtherTrainTests {
         #expect(planned.met(ice(), follows: false, isMeant: false, isPlanned: true, at: minutes(1)) == .leads)
     }
 
+    /// The other train's portal went away after the user planned on it, and a third one answers: now that's the other.
+    @Test func thePlannedTrainIsPutAsideInTurn() {
+        var watch = OtherTrainWatch()
+        #expect(watch.met(ice(), follows: true, isMeant: false, isPlanned: false, at: start) == .putAside)
+        watch.nothingAside()
+        #expect(watch.met(ice("ICE 9204"), follows: true, isMeant: false, isPlanned: true, at: minutes(2)) == .putAside)
+    }
+
     /// Nothing followed: the portal leads as before.
     @Test func thePortalLeadsWithoutAnythingFollowed() {
         var watch = OtherTrainWatch()
@@ -78,7 +86,7 @@ struct OtherTrainTests {
         for minute in 0...3 {
             let place = Coordinate(latitude: 50.0 + Double(minute) * 0.05, longitude: 10.0)
             steps.append(watch.met(ice(at: place), follows: true, isMeant: false, isPlanned: false, at: minutes(Double(minute) * 2)))
-            watch.tookBack()
+            watch.nothingAside()
         }
         #expect(steps == [.putAside, .putAside, .putAside, .leads])
     }
@@ -89,6 +97,18 @@ struct OtherTrainTests {
         #expect(Handover.isMeant("RB 9202", target: nil, plan: plan, now: start))
         #expect(!Handover.isMeant("ICE 9203", target: "ICE 9201", plan: plan, now: start))
         #expect(!Handover.isMeant("ICE 9203", target: nil, plan: nil, now: start))
+    }
+
+    /// By its portal, by GPS, or from before the app was started again.
+    @Test func aPlanForTheTrainTheUserIsOnIsKept() {
+        #expect(Handover.isOnPlanned(plan, trains: ["ICE9201", nil], now: start))
+        #expect(Handover.isOnPlanned(plan, trains: [nil, "ICE 9201"], now: start))
+        #expect(!Handover.isOnPlanned(plan, trains: [nil, "ICE 9203"], now: start))
+        #expect(!Handover.isOnPlanned(nil, trains: ["ICE 9201"], now: start))
+        var seen = plan
+        seen.boarded = minutes(-20)
+        #expect(Handover.isOnPlanned(seen, trains: [nil, nil], now: start))
+        #expect(!Handover.isOnPlanned(seen, trains: [nil, nil], now: minutes(15)))
     }
 
     @Test func aTrainStandingAtThePlatformDoesntTakeOver() {
@@ -102,6 +122,11 @@ struct OtherTrainTests {
         #expect(standsBy(ice()))
         #expect(!standsBy(ice(speed: 60)))
         #expect(!standsBy(ice("ICE 9201", speed: 0)))
+        // Without a speed: it left, or never calls here. Without stops either, there's nothing to tell by.
+        #expect(!standsBy(ice(passed: true)))
+        #expect(standsBy(ice(speed: 0, passed: true)))
+        #expect(!standsBy(TrainStatus(provider: "DB", trainName: "ICE 9203", stops: [Stop(id: "c", name: "Cstadt")])))
+        #expect(standsBy(TrainStatus(provider: "DB", trainName: "ICE 9203")))
         // The awaited train is gone.
         #expect(!standsBy(ice(speed: 0), at: 20))
     }

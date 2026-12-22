@@ -351,6 +351,7 @@ final class TrainMonitor {
             onBoardTrain = nil
             lost()
             takeBackFollowed()
+            showLastSeen()
             restart()
         case nil: break
         }
@@ -720,8 +721,8 @@ final class TrainMonitor {
     private func met(_ portal: TrainStatus) {
         guard let name = portal.trainName else { return }
         let now = Date()
-        var follows = manualTarget != nil
-        if let plan = journey.plan, let onBoardTrain, TrainName.same(onBoardTrain.name, plan.trainName) { follows = true }
+        // Shown until now may be one picked by GPS, which isn't kept as the train on board.
+        let follows = manualTarget != nil || Handover.isOnPlanned(journey.plan, trains: [onBoardTrain?.name, status?.trainName], now: now)
         let isMeant = Handover.isMeant(name, target: (aside?.target ?? manualTarget)?.label, plan: journey.planAside ?? journey.plan, now: now)
         switch otherTrain.met(portal, follows: follows, isMeant: isMeant, isPlanned: journey.plan != nil, at: now) {
         case .leads:
@@ -745,13 +746,14 @@ final class TrainMonitor {
         if manualTarget != nil { quietlySetTarget(nil) }
         guard aside != nil else { return }
         aside = nil
+        otherTrain.nothingAside()
         saveTarget()
     }
 
     private func takeBackFollowed() {
         guard let aside else { return }
         self.aside = nil
-        otherTrain.tookBack()
+        otherTrain.nothingAside()
         onBoardTrain = aside.onBoardTrain
         journey.takeBack()
         savesTarget = false
@@ -764,6 +766,15 @@ final class TrainMonitor {
         if journey.plan != nil { return forgetFollowed() }
         lost()
         takeBackFollowed()
+        showLastSeen()
+    }
+
+    /// The train followed again as it was last seen, so it's noticed if it got to the change meanwhile.
+    private func showLastSeen() {
+        guard var last = journey.lastSnapshot?.status else { return }
+        last.speed = nil
+        last.position = nil
+        status = last
     }
 
     private func saveTarget() {

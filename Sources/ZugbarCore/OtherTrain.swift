@@ -40,8 +40,8 @@ public struct OtherTrainWatch: Sendable {
         return isAside ? .unchanged : .putAside
     }
 
-    /// The other train's portal is gone, and what was put aside is followed again.
-    public mutating func tookBack() { isAside = false }
+    /// Nothing is put aside any more: it's followed again, or the user planned on the other train and its portal is gone.
+    public mutating func nothingAside() { isAside = false }
 }
 
 /// A train whose portal answers though the user is on, or waits for, another one. It counts as ridden by the measure
@@ -84,10 +84,23 @@ extension Handover {
         return TrainName.same(plan.trainName, trainName) || boardedConnection(plan: plan, trainName: trainName, now: now) != nil
     }
 
-    /// Whether the portal is of a train standing at the platform where the user waits for `shown`, another one.
+    /// Whether the user has a plan for the train they're on: one of `trains`, last on board or shown until now, or they
+    /// were seen on it within half an hour, e.g. before the app was started again.
+    public static func isOnPlanned(_ plan: JourneyPlan?, trains: [String?], now: Date) -> Bool {
+        guard let plan else { return false }
+        if trains.contains(where: { $0.map { TrainName.same($0, plan.trainName) } == true }) { return true }
+        return plan.boarded.map { now.timeIntervalSince($0) < 30 * 60 } == true
+    }
+
+    /// Whether the portal is of a train standing at the platform where the user waits for `shown`, another one. Without
+    /// a speed, it's one that still calls there.
     public static func isStandingBy(_ portal: TrainStatus, shown: TrainStatus?, target: String?, plan: JourneyPlan?, now: Date) -> Bool {
-        guard let name = portal.trainName, (portal.speed ?? 0) < 20, shown?.waitingStop(plan?.boardingStopID, at: now) != nil
-        else { return false }
+        guard let name = portal.trainName, let waiting = shown?.waitingStop(plan?.boardingStopID, at: now) else { return false }
+        if let speed = portal.speed {
+            if speed >= 20 { return false }
+        } else if !portal.stops.isEmpty, !portal.stops.contains(where: { !$0.passed && StationName.same($0.name, waiting.name) }) {
+            return false
+        }
         return !isMeant(name, target: target, plan: plan, now: now)
     }
 }
