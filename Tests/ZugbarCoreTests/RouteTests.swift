@@ -88,6 +88,29 @@ struct RouteTests {
 }
 
 struct SpeedProfileTests {
+    /// Without a shape the line runs straight from stop to stop, and the only limits along it are those of tracks
+    /// it happens to cross.
+    @Test func aStraightLineHasNoLimits() throws {
+        let start = utc("2026-06-12T16:00:00Z")
+        func line(_ count: Int) -> Route {
+            Route(points: (0..<count).map { Coordinate(latitude: 50, longitude: 8 + 0.5 * Double($0) / Double(count - 1)) })
+        }
+        var status = TrainStatus(provider: "Transitous", trainName: "ICE 9", stops: [
+            Stop(id: "a", name: "A", scheduledDeparture: start, passed: true, coordinate: line(2).points[0]),
+            Stop(id: "b", name: "B", scheduledArrival: start.addingTimeInterval(1800), coordinate: line(2).points[1]),
+        ], route: line(2))
+        let crossing = TrackLimit(maxspeed: 80, nodes: [Coordinate(latitude: 49.9, longitude: 8.25), Coordinate(latitude: 50.1, longitude: 8.25)])
+        #expect(Set(SpeedProfile.limits(along: line(2).points, samples: 361, tracks: [crossing])) == [80])
+
+        let now = start.addingTimeInterval(600)
+        #expect(try #require(status.routeEstimate(at: now)).followsTrack == false)
+        // The speed from the timetable stays.
+        #expect(try #require(status.estimatedSpeed(at: now)) > 0)
+        // The shape came with a later update.
+        status.route = line(21)
+        #expect(try #require(status.routeEstimate(at: now)).followsTrack)
+    }
+
     @Test func matchesTimetable() throws {
         // 60 km in 30 min at up to 200 km/h: the train has to average 120 km/h.
         let profile = try #require(SpeedProfile(length: 60_000, limits: Array(repeating: 200, count: 601), duration: 1800))

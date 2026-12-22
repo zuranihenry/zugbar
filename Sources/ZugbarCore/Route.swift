@@ -192,6 +192,9 @@ public struct RouteEstimate: Sendable, Equatable {
     public let departure: Date
     public let arrival: Date
     public var kind: TrainKind = .highSpeed
+    /// Whether the line between the stops is the track. Straight from one to the other it only meets other tracks,
+    /// whose speed limits say nothing about this train.
+    public var followsTrack = true
 
     public var sectionLength: Double { endDistance - startDistance }
     public var duration: TimeInterval { arrival.timeIntervalSince(departure) }
@@ -227,7 +230,7 @@ extension TrainStatus {
         let alongs = stopAlongs(on: route)
         guard let start = alongs[nextIndex - 1], let end = alongs[nextIndex], end > start else { return nil }
         return RouteEstimate(previousStopID: previous.id, nextStopID: next.id, startDistance: start, endDistance: end,
-                             departure: departure, arrival: arrival, kind: TrainKind.of(trainName))
+                             departure: departure, arrival: arrival, kind: TrainKind.of(trainName), followsTrack: knowsTrack)
     }
 
     /// Meters along `route` of each stop, placed in order: a station the train comes back to after reversing, or on

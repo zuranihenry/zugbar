@@ -95,6 +95,10 @@ final class SpeedEstimator {
             return
         }
         guard let route = status.route, let estimate = status.routeEstimate(at: Date()) else { return }
+        guard estimate.followsTrack else {
+            if profileState != .unavailable { profileState = .unavailable }
+            return
+        }
         if sectionLimits[estimate.key] != nil {
             if profileState != .ready { profileState = .ready }
         } else {
@@ -157,7 +161,7 @@ final class SpeedEstimator {
 
     /// The track profile for the section at its current times.
     private func trackProfile(for estimate: RouteEstimate, route: Route) -> SpeedProfile? {
-        guard let limits = sectionLimits[estimate.key] else { return nil }
+        guard estimate.followsTrack, let limits = sectionLimits[estimate.key] else { return nil }
         let key = "\(estimate.key)|\(estimate.departure.timeIntervalSince1970)|\(estimate.arrival.timeIntervalSince1970)"
         if let cached = timedProfiles[key] { return cached }
         let applied = learningEnabled
