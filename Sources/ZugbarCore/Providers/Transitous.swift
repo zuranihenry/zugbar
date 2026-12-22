@@ -11,18 +11,22 @@ public actor Transitous: TrainProvider {
     private let query: String?
     private var tripID: String?
     private var betterNames: [String: String] = [:]
+    /// The user chose the train themselves; see `Handover.arrivalGrace`.
+    private let isChosen: Bool
     private let loader: DataLoader
 
     /// Searches running long-distance trains, e.g. "ICE 123", "ice123" or "123".
-    public init(query: String, loader: @escaping DataLoader = URLSession.transitous.loader) {
+    public init(query: String, isChosen: Bool = false, loader: @escaping DataLoader = URLSession.transitous.loader) {
         self.label = query
         self.query = query
+        self.isChosen = isChosen
         self.loader = loader
     }
 
-    public init(tripID: String, label: String, loader: @escaping DataLoader = URLSession.transitous.loader) {
+    public init(tripID: String, label: String, isChosen: Bool = false, loader: @escaping DataLoader = URLSession.transitous.loader) {
         self.label = label
         self.query = nil
+        self.isChosen = isChosen
         self.tripID = tripID
         self.loader = loader
     }
@@ -86,11 +90,12 @@ public actor Transitous: TrainProvider {
         // A train cut short may end at one of those stops.
         if let end = Self.cutShortEnd(of: status.stops) { status.destination = end }
 
-        if let end = status.stops.last?.arrival, now > end.addingTimeInterval(15 * 60) {
+        let grace: TimeInterval = Handover.arrivalGrace(for: status, isChosen: isChosen)
+        if let end = status.stops.last?.arrival, now > end.addingTimeInterval(grace) {
             if let query { await Self.found.ended(query, at: now) }
             throw LookupError.tripEnded
         }
-        if let query { await Self.found.store(query, tripID: tripID, until: (status.stops.last?.arrival ?? now).addingTimeInterval(15 * 60)) }
+        if let query { await Self.found.store(query, tripID: tripID, until: (status.stops.last?.arrival ?? now).addingTimeInterval(grace)) }
         return status
     }
 

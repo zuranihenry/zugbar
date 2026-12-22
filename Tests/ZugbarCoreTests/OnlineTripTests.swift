@@ -209,6 +209,26 @@ struct RenumberedTripTests {
         await #expect(throws: Transitous.LookupError.notRunning) { try await transitous.fetch() }
         #expect(await searches.value == 2)
     }
+
+    /// Known by the timetable alone it can still be on its way to its last stop, with the user on it.
+    @Test func aChosenTrainWithoutLiveDataLastsPastItsLastStop() async throws {
+        func isOver(arrived: Double, live: Bool, chosen: Bool) async throws -> Bool {
+            func time(_ minutes: Double) -> String { Date().addingTimeInterval(minutes * 60).formatted(.iso8601) }
+            let trip = Data(#"""
+            {"legs":[{"mode":"REGIONAL_RAIL","displayName":"RB 9704","realTime":\#(live),
+              "from":{"name":"Ahornstadt","departure":"\#(time(-arrived - 30))"},
+              "to":{"name":"Buchenweiler","arrival":"\#(time(-arrived))"}}]}
+            """#.utf8)
+            let train = Transitous(tripID: "last-\(arrived)-\(live)", label: "RB 9704", isChosen: chosen) { _ in trip }
+            do { _ = try await train.fetch() } catch Transitous.LookupError.tripEnded { return true }
+            return false
+        }
+        #expect(try await !isOver(arrived: 40, live: false, chosen: true))
+        #expect(try await isOver(arrived: 61, live: false, chosen: true))
+        #expect(try await isOver(arrived: 16, live: true, chosen: true))
+        #expect(try await isOver(arrived: 16, live: false, chosen: false))
+        #expect(try await !isOver(arrived: 14, live: false, chosen: false))
+    }
 }
 
 struct ConnectionRefreshTests {

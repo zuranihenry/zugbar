@@ -831,8 +831,8 @@ final class TrainMonitor {
     @discardableResult
     private func lookUp(_ target: ManualTarget, fallback: Bool = false) async -> Error? {
         let online = switch target {
-        case .name(let name): Transitous(query: name)
-        case .trip(let id, let label): Transitous(tripID: id, label: label)
+        case .name(let name): Transitous(query: name, isChosen: !fallback)
+        case .trip(let id, let label): Transitous(tripID: id, label: label, isChosen: !fallback)
         }
         lookupMessage = .lookingUp(target.label)
         do {
