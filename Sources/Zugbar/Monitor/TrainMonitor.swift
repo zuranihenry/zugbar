@@ -687,11 +687,11 @@ final class TrainMonitor {
                     await lookUp(manualTarget)
                 } else if let train = fallbackTrain {
                     await lookUp(.name(train), fallback: true)
-                } else if let pick = ride.pickToFollow(at: Date()) {
+                } else if let pick = ride.pickToFollow(at: Date(), isChangeDue: isConnectionDue(afterTripOf: ride.pick?.label)) {
                     // Picked from the router's GPS earlier: back after Reload, a network change or a failed update.
                     await lookUp(pick)
-                } else if status == nil, otherTrain.isChangeDue(plan: journey.plan, last: journey.lastSnapshot?.status, now: Date()) {
-                    // It got in while the Mac was on another train's Wi-Fi.
+                } else if status == nil, isLastSeenArrived {
+                    // It got in while the Mac was on another train's Wi-Fi, or asleep.
                     followConnection()
                 } else if ride.shouldSearch(at: Date()) {
                     await followRouterTrain()
@@ -786,7 +786,7 @@ final class TrainMonitor {
         journey.takeBack()
         let now = Date()
         sleepGap.tookBack(at: now)
-        onBoardTrain = aside.onBoardTrain.map { ($0.name, Handover.deadline($0.until, backWith: journey.plan, now: now)) }
+        onBoardTrain = aside.onBoardTrain
         savesTarget = false
         quietlySetTarget(aside.target)
         savesTarget = true
@@ -819,7 +819,9 @@ final class TrainMonitor {
 
     /// The on-board train to follow online while its portal doesn't answer, e.g. after the Wi-Fi dropped.
     private var fallbackTrain: String? {
-        guard let onBoardTrain, Date() < onBoardTrain.until else { return nil }
+        guard let onBoardTrain, Handover.isLookedUp(onBoardTrain.name, until: onBoardTrain.until, plan: journey.plan,
+                                                    last: journey.lastSnapshot?.status, now: Date())
+        else { return nil }
         return onBoardTrain.name
     }
 
@@ -915,6 +917,12 @@ final class TrainMonitor {
 
     private func isConnectionDue(afterTripOf train: String?) -> Bool {
         Handover.isDueAfterTripEnded(plan: journey.plan, trainName: train, last: journey.lastSnapshot?.status, now: Date())
+    }
+
+    /// Whether the train no longer found was in at the change, by how it was last seen.
+    private var isLastSeenArrived: Bool {
+        let last = journey.lastSnapshot?.status, now = Date()
+        return otherTrain.isChangeDue(plan: journey.plan, last: last, now: now) || Handover.isOverdue(plan: journey.plan, last: last, now: now)
     }
 
     /// Train Wi-Fi often drops while pulling into a station, a little before the timetabled arrival.

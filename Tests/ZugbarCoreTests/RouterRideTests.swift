@@ -287,6 +287,20 @@ struct RouterRideTests {
         #expect(notFollowed.pick == nil)
     }
 
+    /// The lid was closed on it, and opened past its deadline: is it in at the change, or late?
+    @Test func thePickToChangeFromIsLookedUpLaterToo() {
+        let pick = RouterRide.Pick(tripID: "t1", label: "RB 1")
+        var ride = RouterRide()
+        ride.picked(pick)
+        let deadline = start.addingTimeInterval(3600), opened = deadline.addingTimeInterval(1200)
+        ride.followed(until: deadline)
+        for _ in 0..<4 { ride.unreachable() }
+        #expect(ride.pickToFollow(at: opened, isChangeDue: true) == pick)
+        #expect(ride.pickToFollow(at: opened) == nil)
+        // Dropped for good.
+        #expect(ride.pickToFollow(at: opened, isChangeDue: true) == nil)
+    }
+
     /// Off the train's Wi-Fi and without internet for a while: the train is still shown, and followed until it's in.
     @Test func thePickIsKeptWhenItsRouterGoesWithTheNetwork() {
         var ride = RouterRide()

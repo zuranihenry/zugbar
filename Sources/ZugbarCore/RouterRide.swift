@@ -159,9 +159,10 @@ public struct RouterRide: Sendable {
         pickUntil = deadline
     }
 
-    /// The pick to follow, if any: after the router went away, only until its deadline.
-    public mutating func pickToFollow(at now: Date) -> Pick? {
-        if let pickUntil, now >= pickUntil {
+    /// The pick to follow, if any: after the router went away, only until its deadline. `isChangeDue`: the user changes
+    /// from it, so it's still to be seen whether it got there, e.g. after the lid was closed.
+    public mutating func pickToFollow(at now: Date, isChangeDue: Bool = false) -> Pick? {
+        if let pickUntil, now >= pickUntil, !isChangeDue {
             pick = nil
             self.pickUntil = nil
         }

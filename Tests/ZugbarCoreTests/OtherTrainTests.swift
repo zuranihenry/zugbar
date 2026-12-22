@@ -111,13 +111,35 @@ struct OtherTrainTests {
         #expect(!watch.isChangeDue(plan: plan, last: last(isOnline: false), now: minutes(31)))
     }
 
-    @Test func theTrainToChangeFromIsLookedUpOnceMore() {
-        #expect(Handover.deadline(minutes(20), backWith: plan, now: minutes(25)) == minutes(40))
-        #expect(Handover.deadline(minutes(45), backWith: plan, now: minutes(25)) == minutes(45))
-        // Nothing to change to any more.
-        #expect(Handover.deadline(minutes(20), backWith: plan, now: minutes(120)) == minutes(20))
-        #expect(Handover.deadline(minutes(20), backWith: JourneyPlan(trainName: "ICE 9201"), now: minutes(25)) == minutes(20))
-        #expect(Handover.deadline(minutes(20), backWith: nil, now: minutes(25)) == minutes(20))
+    /// Known to be in at minute 30, and then nothing got through or the lid was closed.
+    @Test func theTrainToChangeFromIsLookedUpLaterToo() {
+        func isLookedUp(at minute: Double, plan: JourneyPlan?, leavesOut: Bool = false) -> Bool {
+            let last = TrainStatus(provider: "Transitous", trainName: "ICE 9201",
+                                   stops: [Stop(id: "y", name: "Bstadt", scheduledArrival: minutes(30), cancelled: leavesOut)])
+            return Handover.isLookedUp("ICE 9201", until: minutes(45), plan: plan, last: last, now: minutes(minute))
+        }
+        #expect(isLookedUp(at: 44, plan: nil))
+        #expect(isLookedUp(at: 60, plan: plan))
+        // Nothing to change to, not any more, or the train doesn't get there.
+        #expect(!isLookedUp(at: 60, plan: nil))
+        #expect(!isLookedUp(at: 60, plan: JourneyPlan(trainName: "ICE 9201", destinationStopID: "y")))
+        #expect(!isLookedUp(at: 120, plan: plan))
+        #expect(!isLookedUp(at: 60, plan: plan, leavesOut: true))
+    }
+
+    /// Not found any more, and in at minute 30 when it was last seen, before the lid was closed.
+    @Test func theConnectionsTurnAWhileAfterTheLastKnownArrival() {
+        for provider in ["DB", "Transitous"] {
+            let last = TrainStatus(provider: provider, trainName: "ICE 9201", stops: [
+                Stop(id: "y", name: "Bstadt", scheduledArrival: minutes(30)), Stop(id: "z", name: "Cstadt", scheduledArrival: minutes(90)),
+            ])
+            #expect(!Handover.isOverdue(plan: plan, last: last, now: minutes(44)))
+            #expect(Handover.isOverdue(plan: plan, last: last, now: minutes(46)))
+            // Nothing to change to any more, or nothing known.
+            #expect(!Handover.isOverdue(plan: plan, last: last, now: minutes(120)))
+            #expect(!Handover.isOverdue(plan: JourneyPlan(trainName: "ICE 9201", destinationStopID: "y"), last: last, now: minutes(46)))
+        }
+        #expect(!Handover.isOverdue(plan: plan, last: nil, now: minutes(46)))
     }
 
     @Test func theFollowedTrainAndThoseAfterItAreMeant() {

@@ -145,10 +145,17 @@ public enum Handover {
         return end.map { $0.addingTimeInterval(15 * 60) } ?? now.addingTimeInterval(60 * 60)
     }
 
-    /// Until when a train is looked up again that was followed until `deadline` before another one's portal answered.
-    /// Where the user changes from it, at least for a quarter of an hour: it may be later than was known by then.
-    public static func deadline(_ deadline: Date, backWith plan: JourneyPlan?, now: Date) -> Date {
-        isCurrent(plan?.connection, now: now) ? max(deadline, now.addingTimeInterval(15 * 60)) : deadline
+    /// Whether a train followed until `deadline` is still looked up. Where the user changes from it also later, e.g. after
+    /// the lid was closed: it's in and the connection is next, or it's late.
+    public static func isLookedUp(_ trainName: String, until deadline: Date, plan: JourneyPlan?, last: TrainStatus?, now: Date) -> Bool {
+        now < deadline || isDueAfterTripEnded(plan: plan, trainName: trainName, last: last, now: now)
+    }
+
+    /// Whether to go on to the connection though nothing is known of the train any more: by `last`, how it was last seen,
+    /// it got to the change a quarter of an hour ago.
+    public static func isOverdue(plan: JourneyPlan?, last: TrainStatus?, now: Date) -> Bool {
+        guard let last, isDue(plan: plan, status: last, now: now) else { return false }
+        return fallbackDeadline(for: last, plan: plan, now: now) <= now
     }
 
     /// Updates in a row that may fail for lack of network before the shown train is given up: about ten minutes at 30 s.
