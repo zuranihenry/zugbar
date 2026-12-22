@@ -226,6 +226,7 @@ final class Journey {
         var updated = plan ?? JourneyPlan(trainName: trainName)
         change(&updated)
         updated.updated = now()
+        if let status { updated.noteArrival(in: status) }
         let isEmpty = updated.boardingStopID == nil && updated.destinationStopID == nil && updated.connection == nil
             && updated.pendingBoarding == nil && updated.pendingDestination == nil && updated.seat == nil
         plan = isEmpty ? nil : updated

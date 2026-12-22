@@ -38,6 +38,9 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
     /// When the train followed now gets the user to where they get off, or in at its last stop: a replacement can be
     /// hours after `plannedArrival`.
     public var trainArrival: Date?
+    /// Where that is, and the stop the user gets on at, by name: the train's portal and Transitous give them different IDs.
+    var arrivalStation: String?
+    var boardingStation: String?
 
     /// The trains still to change to, in order: the connection and those after it.
     public var route: [Connection] {
@@ -62,10 +65,13 @@ public struct JourneyPlan: Codable, Sendable, Equatable {
         if boarded.map({ now.timeIntervalSince($0) >= 10 * 60 }) ?? true { boarded = now }
     }
 
-    /// Notes when the train gets in, as `status` of it has it.
+    /// Notes when and where the train gets in, as `status` of it has it.
     public mutating func noteArrival(in status: TrainStatus) {
         let destination = status.stops.first { $0.id == destinationStopID }
         trainArrival = destination?.arrival ?? status.stops.last?.arrival ?? trainArrival
+        if let boarding = status.stops.first(where: { $0.id == boardingStopID }) { boardingStation = boarding.name }
+        // A destination that isn't listed there is still where the user gets off.
+        if let stop = destination ?? (destinationStopID == nil ? status.stops.last : nil) { arrivalStation = stop.name }
     }
 
     /// Whether the user rides the train themselves, rather than waiting for someone on it: they said so, `chosen`, or

@@ -450,6 +450,27 @@ struct HandoverTests {
         #expect(moved.remapped(from: online, to: portal) == plan)
     }
 
+    /// Stopped while it was followed online, the train's portal answers again: the stops have other IDs there.
+    @Test func thePlansStopsAreFoundByNameToo() {
+        func ride(_ provider: String, ids: [String], from: Int = 0) -> TrainStatus {
+            let all: [Stop] = zip(ids, ["Astadt Hbf", "Bstadt", "Cstadt", "Dstadt"]).map { Stop(id: $0, name: $1, scheduledArrival: now) }
+            return TrainStatus(provider: provider, trainName: "ICE 9201", stops: Array(all[from...]))
+        }
+        let portal = ride("DB", ids: ["1", "2", "3", "4"]), online = ride("Transitous", ids: ["a", "b", "c", "d"])
+        var plan = JourneyPlan(trainName: "ICE 9201", boardingStopID: "b", destinationStopID: "c")
+        plan.noteArrival(in: online)
+        let onBoard = plan.resolved(in: portal)
+        #expect(onBoard.boardingStopID == "2")
+        #expect(onBoard.destinationStopID == "3")
+        #expect(plan.resolved(in: online) == plan)
+        // It doesn't call there: nothing else is meant.
+        #expect(plan.resolved(in: ride("DB", ids: ["1", "2", "3", "4"], from: 3)).destinationStopID == "c")
+        // Another stop is chosen: that one from then on.
+        plan.destinationStopID = "d"
+        plan.noteArrival(in: online)
+        #expect(plan.resolved(in: portal).destinationStopID == "4")
+    }
+
     @Test func remappingLeavesOtherTrainsAlone() {
         let portal = TrainStatus(provider: "DB", trainName: "ICE 1356", stops: [Stop(id: "8000284_00", name: "Nürnberg Hbf")])
         let other = TrainStatus(provider: "Transitous", trainName: "ICE 599", stops: [Stop(id: "0-nbg", name: "Nürnberg Hbf")])

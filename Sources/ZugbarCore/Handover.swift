@@ -252,6 +252,7 @@ public enum Handover {
         }
         plan.plannedArrival = previous?.plannedArrival ?? plan.route.last?.scheduledFinalArrival ?? connection.scheduledFinalArrival
         plan.trainArrival = connection.finalArrival
+        plan.arrivalStation = connection.finalStop
         plan.boarded = previous?.boarded
         return plan
     }
@@ -273,8 +274,14 @@ extension JourneyPlan {
             let named: [Stop] = stops.filter { StationName.same($0.name, name) }
             return named.first { !$0.cancelled } ?? named.first
         }
-        plan.boardingStopID = migrated(plan.boardingStopID)
-        plan.destinationStopID = migrated(plan.destinationStopID)
+        // Known by another ID there, e.g. in the train's portal after it was followed online.
+        func known(_ id: String?, as name: String?, after start: Int = 0) -> String? {
+            guard let id = migrated(id), let name, !status.stops.contains(where: { $0.id == id }) else { return migrated(id) }
+            return named(name, in: status.stops[start...])?.id ?? id
+        }
+        plan.boardingStopID = known(plan.boardingStopID, as: boardingStation)
+        let boarding = status.stops.firstIndex { $0.id == plan.boardingStopID }.map { $0 + 1 } ?? 0
+        plan.destinationStopID = known(plan.destinationStopID, as: arrivalStation, after: boarding)
         if let pending = pendingBoarding, plan.boardingStopID == nil,
            let stop = named(pending, in: status.stops[...]) {
             plan.boardingStopID = stop.id
