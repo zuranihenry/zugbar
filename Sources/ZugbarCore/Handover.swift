@@ -67,6 +67,8 @@ public enum Handover {
         guard let chosen, let plan, let destination = destination(of: plan, in: status),
               let arrival = destination.arrival ?? destination.departure
         else { return false }
+        // Changed to it only then, e.g. with the laptop opened after the journey: the user didn't choose it.
+        if let updated = plan.updated, updated > arrival { return false }
         return chosen > arrival
     }
 

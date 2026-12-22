@@ -268,6 +268,16 @@ struct HandoverTests {
         #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: JourneyPlan(trainName: "ICE 901", boardingStopID: "a"), status: status))
     }
 
+    /// Opened after the journey, the laptop goes on to its last train, which is over as well.
+    @Test func changedToOnlyAfterItArrived() {
+        var plan = JourneyPlan(trainName: "ICE 901", boardingStopID: "a", destinationStopID: "b")
+        plan.updated = minutes(-5)
+        #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: plan, status: run(arrivingAtB: minutes(-20))))
+        // Planned before, then chosen to see how it goes on.
+        plan.updated = minutes(-90)
+        #expect(Handover.isChosenAfterArrival(minutes(-5), plan: plan, status: run(arrivingAtB: minutes(-20))))
+    }
+
     /// Out on the S 3, got off at noon, and back on it: that's known by the same name.
     @Test func theWayBackOnTheSameLineIsAnotherRide() {
         var out = JourneyPlan(trainName: "S 3", destinationStopID: "b")
