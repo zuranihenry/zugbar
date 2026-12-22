@@ -247,23 +247,24 @@ extension JourneyEvent {
     }
 }
 
-/// Compares two snapshots of a followed train and reports what's worth a notification.
+/// Compares two snapshots of a followed train and reports what's worth a notification. What goes by the clock is up to
+/// `JourneyReminders`.
 public enum JourneyWatcher {
     public static func events(
-        old: TrainStatus, oldTime: Date, oldConnection: Connection?,
-        new: TrainStatus, newTime: Date, newConnection: Connection?,
+        old: TrainStatus, oldConnection: Connection?,
+        new: TrainStatus, newConnection: Connection?,
         plan: JourneyPlan, settings: NotificationSettings = NotificationSettings()
     ) -> [JourneyEvent] {
         var delays: [String: Int] = [:]
-        return events(old: old, oldTime: oldTime, oldConnection: oldConnection, new: new, newTime: newTime,
+        return events(old: old, oldConnection: oldConnection, new: new,
                       newConnection: newConnection, plan: plan, settings: settings, delays: &delays)
     }
 
     /// `delays` holds the delay last notified per stop and connection, so one growing a minute at a time is
     /// noticed once it has changed by the threshold, not only when it jumps between two updates.
     public static func events(
-        old: TrainStatus, oldTime: Date, oldConnection: Connection?,
-        new: TrainStatus, newTime: Date, newConnection: Connection?,
+        old: TrainStatus, oldConnection: Connection?,
+        new: TrainStatus, newConnection: Connection?,
         plan: JourneyPlan, settings: NotificationSettings = NotificationSettings(), delays: inout [String: Int]
     ) -> [JourneyEvent] {
         var events: [JourneyEvent] = []
@@ -285,21 +286,10 @@ public enum JourneyWatcher {
         // Before boarding: departure delay and track at the boarding stop.
         if let before = previous(plan.boardingStopID), let after = stop(plan.boardingStopID, in: new), !after.passed {
             events += changes(before: before, after: after, departure: true, settings: settings, delays: &delays)
-            if !after.cancelled, let oldDeparture = before.departure, let newDeparture = after.departure, newDeparture > newTime,
-               let minutes = crossedReminder(settings.departureReminders, old: oldDeparture.timeIntervalSince(oldTime),
-                                             new: newDeparture.timeIntervalSince(newTime)) {
-                events.append(.departingSoon(stop: after.name, minutes: minutes, track: after.track))
-            }
         }
 
         if let before = previous(plan.destinationStopID), let after = stop(plan.destinationStopID, in: new), !after.passed {
             events += changes(before: before, after: after, departure: false, settings: settings, delays: &delays)
-
-            if !after.cancelled, let oldArrival = before.arrival, let newArrival = after.arrival, newArrival > newTime,
-               let minutes = crossedReminder(settings.arrivalReminders, old: oldArrival.timeIntervalSince(oldTime),
-                                             new: newArrival.timeIntervalSince(newTime)) {
-                events.append(.arrivingSoon(stop: after.name, minutes: minutes, track: after.track))
-            }
 
             if settings.connectionAlerts, let oldConnection, let newConnection, oldConnection.tripID == newConnection.tripID {
                 let key = "connection:" + newConnection.tripID
@@ -323,18 +313,6 @@ public enum JourneyWatcher {
             }
         }
         return events
-    }
-
-    /// The reminder whose threshold was crossed between two updates, given the seconds left then and now.
-    /// When several were crossed at once, only the closest one is reported. After a gap (sleep, an outage)
-    /// the mark may be long past, so the minutes actually left are reported instead.
-    private static func crossedReminder(_ reminders: Set<Int>, old: TimeInterval, new: TimeInterval) -> Int? {
-        guard let minutes = reminders.sorted().first(where: { minutes in
-            let threshold = TimeInterval(minutes * 60)
-            return old > threshold && new <= threshold
-        }) else { return nil }
-        // Within a poll of the mark it stays the chosen value, which the app also uses to send each reminder once.
-        return new < TimeInterval(minutes * 60 - 60) ? Int((new / 60).rounded(.up)) : minutes
     }
 
     private static func changes(before: Stop, after: Stop, departure: Bool, settings: NotificationSettings,

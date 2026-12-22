@@ -37,8 +37,8 @@ struct DelayBaselineTests {
         var events: [JourneyEvent] = []
         for minute in 0..<6 {
             events += JourneyWatcher.events(
-                old: status(delay: minute), oldTime: start, oldConnection: nil,
-                new: status(delay: minute + 1), newTime: start.addingTimeInterval(30), newConnection: nil,
+                old: status(delay: minute), oldConnection: nil,
+                new: status(delay: minute + 1), newConnection: nil,
                 plan: plan, delays: &delays
             )
         }

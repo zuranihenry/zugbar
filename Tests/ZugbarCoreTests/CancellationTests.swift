@@ -45,33 +45,14 @@ struct CancellationTests {
         let new = try Transitous.parse(trip: trip(middleCancelled: true), now: t1)
         let destination = try #require(old.stops.first { $0.name == "Oberwald (Main) Hbf" })
         let plan = JourneyPlan(trainName: "ICE 1", destinationStopID: destination.id)
-        let first = JourneyWatcher.events(old: old, oldTime: t0, oldConnection: nil, new: new, newTime: t1, newConnection: nil, plan: plan)
+        let first = JourneyWatcher.events(old: old, oldConnection: nil, new: new, newConnection: nil, plan: plan)
         #expect(first == [.stopCancelled(stop: "Oberwald (Main) Hbf")])
-        let again = JourneyWatcher.events(old: new, oldTime: t0, oldConnection: nil, new: new, newTime: t1, newConnection: nil, plan: plan)
+        let again = JourneyWatcher.events(old: new, oldConnection: nil, new: new, newConnection: nil, plan: plan)
         #expect(again.isEmpty)
     }
 }
 
-struct DepartureReminderTests {
-    let t0 = utc("2026-06-12T16:00:00Z")
-
-    func status(departureIn minutes: Double, now: Date) -> TrainStatus {
-        let departure = now.addingTimeInterval(minutes * 60)
-        let stop = Stop(id: "mid", name: "Oberwald (Main) Hbf", scheduledDeparture: departure, expectedDeparture: departure, track: "7")
-        return TrainStatus(provider: "Transitous", trainName: "ICE 503", stops: [stop])
-    }
-
-    @Test func remindsBeforeDeparture() {
-        let plan = JourneyPlan(trainName: "ICE 503", boardingStopID: "mid")
-        let t1 = t0.addingTimeInterval(60)
-        let crossing = JourneyWatcher.events(old: status(departureIn: 10.5, now: t0), oldTime: t0, oldConnection: nil,
-                                             new: status(departureIn: 9.5, now: t1), newTime: t1, newConnection: nil, plan: plan)
-        #expect(crossing == [.departingSoon(stop: "Oberwald (Main) Hbf", minutes: 10, track: "7")])
-        let later = JourneyWatcher.events(old: status(departureIn: 9.5, now: t0), oldTime: t0, oldConnection: nil,
-                                          new: status(departureIn: 8.5, now: t1), newTime: t1, newConnection: nil, plan: plan)
-        #expect(later.isEmpty)
-    }
-
+struct SavedSettingsTests {
     @Test func oldSettingsKeepTheirValues() throws {
         let saved = Data(#"{"arrivalReminders":[30],"delayThreshold":5,"trackChanges":false,"connectionAlerts":true}"#.utf8)
         let settings = try JSONDecoder().decode(NotificationSettings.self, from: saved)

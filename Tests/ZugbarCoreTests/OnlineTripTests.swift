@@ -23,8 +23,8 @@ struct PlatformChangeTests {
         // With a station ID the stop keeps its ID; without one it changes, and is still found by its place in the trip.
         #expect((old.stops[1].id == new.stops[1].id) == (parentId != nil))
         let plan = JourneyPlan(trainName: "RE 7", destinationStopID: new.stops[1].id)
-        let events = JourneyWatcher.events(old: old, oldTime: now, oldConnection: nil,
-                                           new: new, newTime: now.addingTimeInterval(60), newConnection: nil, plan: plan)
+        let events = JourneyWatcher.events(old: old, oldConnection: nil,
+                                           new: new, newConnection: nil, plan: plan)
         #expect(events.contains(.trackChanged(stop: "Buchenweiler Hbf", from: "10", to: "9")))
     }
 
@@ -36,8 +36,8 @@ struct PlatformChangeTests {
         let portal = TrainStatus(provider: "DB", trainName: "ICE 7", stops: [stop("8000001", "4")])
         let online = TrainStatus(provider: "Transitous", trainName: "ICE 7", stops: [stop("0-de:2:5", "5")])
         let plan = JourneyPlan(trainName: "ICE 7", destinationStopID: "0-de:2:5")
-        #expect(JourneyWatcher.events(old: portal, oldTime: now, oldConnection: nil,
-                                      new: online, newTime: now.addingTimeInterval(60), newConnection: nil, plan: plan).isEmpty)
+        #expect(JourneyWatcher.events(old: portal, oldConnection: nil,
+                                      new: online, newConnection: nil, plan: plan).isEmpty)
     }
 }
 

@@ -335,6 +335,8 @@ final class TrainMonitor {
 
     /// Stops whatever is being shown: online following, demo mode, or (until the network changes) the on-board train.
     func endTracking() {
+        // No reminders for a train that isn't followed any more.
+        journey.lastSnapshot = nil
         switch tracking {
         case .demo: demoMode = false
         case .online: stopTracking()
@@ -1558,6 +1560,7 @@ final class TrainMonitor {
         if Int(date.timeIntervalSince1970) != Int(now.timeIntervalSince1970) {
             now = date
             trips.finishIfIdle()
+            journey.remind(strings: strings)
             // The last status may be from before the Wi-Fi went as the train pulled in.
             if let status, let lastUpdate, !demoMode { journey.notifyLateArrival(of: status, seen: lastUpdate, strings: strings) }
             // Picks up the setting being switched on and the train entering a new section without waiting for the next poll.
