@@ -33,6 +33,9 @@ public struct RouterRide: Sendable {
     public private(set) var rejected: Set<String> = []
     private var nextSearch: Date?
     private var searchDelay: TimeInterval = 15
+    /// The longest wait between two searches in vain.
+    private static let longDelay: TimeInterval = 15 * 60
+    private var standsSince: Date?
     private var misses = 0
     private var lookupFailures = 0
     private var stops = StopCheck()
@@ -65,6 +68,13 @@ public struct RouterRide: Sendable {
         fixReceived = now
         failures = 0
         pickUntil = nil
+        if fix.speed >= 5 {
+            // After a station another train may be the one, or the live times have caught up with this one.
+            if let standsSince, now.timeIntervalSince(standsSince) >= 45 { nextSearch = nil }
+            standsSince = nil
+        } else if standsSince == nil {
+            standsSince = now
+        }
         // Bearing between fixes at least 50 m apart, so jitter while standing doesn't turn the train around.
         if let from = headingFrom {
             if from.distance(to: fix.coordinate) >= 0.05 {
@@ -112,12 +122,16 @@ public struct RouterRide: Sendable {
         return nextSearch.map { now >= $0 } ?? true
     }
 
-    /// Backs off after a search that found nothing: 15 s, doubling up to 2 minutes.
-    public mutating func searched(found: Bool, at now: Date) {
+    /// Backs off after a search that found nothing: 15 s, doubling to 2 minutes, then a quarter of an hour; with
+    /// `savesData` right away.
+    public mutating func searched(found: Bool, at now: Date, savesData: Bool = false) {
         if found { resetSearch(); return }
-        nextSearch = now.addingTimeInterval(searchDelay)
-        searchDelay = min(searchDelay * 2, 120)
+        nextSearch = now.addingTimeInterval(savesData ? Self.longDelay : searchDelay)
+        searchDelay = searchDelay >= 120 ? Self.longDelay : searchDelay * 2
     }
+
+    /// The user looks at the app, so searching is worth it again.
+    public mutating func lookAgain() { resetSearch() }
 
     public mutating func picked(_ pick: Pick) {
         self.pick = pick

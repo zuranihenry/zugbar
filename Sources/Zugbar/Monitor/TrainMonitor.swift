@@ -1286,7 +1286,7 @@ final class TrainMonitor {
               manualTarget == nil, status == nil, provider == nil
         else { return }
         let train = try? await client.train(at: fix, heading: heading, excluding: ride.rejected)
-        ride.searched(found: train != nil, at: Date())
+        ride.searched(found: train != nil, at: Date(), savesData: DataSaver.shared.isOn)
         guard let train, !Task.isCancelled, manualTarget == nil, status == nil, provider == nil else { return }
         // Not a manual target: that would be remembered after leaving the train and keep a portal from taking over.
         let pick = RouterRide.Pick(tripID: train.tripID, label: train.name)

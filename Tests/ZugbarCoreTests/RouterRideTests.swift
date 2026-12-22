@@ -8,7 +8,7 @@ private func point(_ km: Double, east: Double = 0) -> Coordinate {
 }
 
 /// Google polyline encoding, to build made-up segment shapes.
-private func encode(_ points: [Coordinate], precision: Double = 1e5) -> String {
+private func encode(_ points: [Coordinate], precision: Double = 1e4) -> String {
     var result = ""
     var last = (0, 0)
     func add(_ value: Int) {
@@ -88,6 +88,8 @@ struct MatcherTests {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let corners = ["min", "max"].compactMap { name in items.first { $0.name == name }?.value?.split(separator: ",").compactMap { Double($0) } }
             #expect(corners.count == 2)
+            // Lines as exact as needed to tell which one the train is on: half the data.
+            #expect(items.first { $0.name == "precision" }?.value == "4")
             for (axis, middle) in [50.12, 8.35].enumerated() {
                 #expect(abs((corners[0][axis] + corners[1][axis]) / 2 - middle) < 1e-9)
             }
@@ -197,6 +199,47 @@ struct RouterRideTests {
         // Standing still: the trains at a station can't be told apart.
         ride.received(fix(0.6, speed: 0), at: now.addingTimeInterval(3))
         #expect(!ride.shouldSearch(at: now.addingTimeInterval(3)))
+    }
+
+    /// On a train nobody knows, or in a car with the paired phone: each search is half a megabyte in a big city.
+    @Test(arguments: [false, true])
+    func searchingInVainSlowsDown(savesData: Bool) {
+        var ride = RouterRide()
+        var searches: [Int] = []
+        for second in stride(from: 0, to: 7200, by: 3) {
+            let now = start.addingTimeInterval(Double(second))
+            ride.received(fix(Double(second) * 0.03), at: now)
+            guard ride.shouldSearch(at: now) else { continue }
+            ride.searched(found: false, at: now, savesData: savesData)
+            searches.append(second)
+        }
+        let gaps: [Int] = zip(searches.dropFirst(), searches).map { $0 - $1 }
+        let expected: [Int] = savesData ? [900, 900, 900, 900, 900, 900] : [15, 30, 60, 120, 900, 900]
+        #expect(Array(gaps.prefix(6)) == expected)
+    }
+
+    @Test func aStopOnTheWayBringsTheNextSearchForward() {
+        var ride = RouterRide()
+        ride.received(fix(0), at: start)
+        ride.received(fix(0.2), at: start.addingTimeInterval(3))
+        ride.searched(found: false, at: start.addingTimeInterval(3), savesData: true)
+        func stand(from: Double, seconds: Int) {
+            for second in stride(from: 0, through: seconds, by: 3) {
+                ride.received(fix(1, speed: 0), at: start.addingTimeInterval(from + Double(second)))
+            }
+            ride.received(fix(1.2), at: start.addingTimeInterval(from + Double(seconds) + 3))
+        }
+        // At a signal.
+        stand(from: 200, seconds: 30)
+        #expect(!ride.shouldSearch(at: start.addingTimeInterval(233)))
+        stand(from: 300, seconds: 60)
+        #expect(ride.shouldSearch(at: start.addingTimeInterval(363)))
+        ride.searched(found: false, at: start.addingTimeInterval(363), savesData: true)
+        #expect(!ride.shouldSearch(at: start.addingTimeInterval(380)))
+        // The user looks at the app.
+        ride.lookAgain()
+        ride.received(fix(1.4), at: start.addingTimeInterval(383))
+        #expect(ride.shouldSearch(at: start.addingTimeInterval(383)))
     }
 
     @Test func pickSurvivesANewNetwork() {
