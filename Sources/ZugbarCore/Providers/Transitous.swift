@@ -58,7 +58,7 @@ public actor Transitous: TrainProvider {
         }
         guard var tripID else { throw LookupError.notRunning }
 
-        // The shape only the first time: it's nearly all of the data.
+        // The shape only until it's there: it's nearly all of the data.
         var shape = await Self.routes.lookup(tripID) == nil
         let data: Data
         do {
@@ -70,7 +70,11 @@ public actor Transitous: TrainProvider {
             shape = true
         }
         var status = try Self.parse(trip: data, now: now)
-        if shape { await Self.routes.store(status.route, for: tripID) } else { status.route = await Self.routes.lookup(tripID) ?? nil }
+        if !shape {
+            status.route = await Self.routes.lookup(tripID)
+        } else if status.knowsTrack, let route = status.route {
+            await Self.routes.store(route, for: tripID)
+        }
         if status.hasLiveData == true {
             await Self.live.store(data, for: tripID, at: now)
         } else if let last = await Self.live.lookup(tripID, at: now), let bridged = try? Self.parse(trip: last, now: now) {
@@ -88,6 +92,12 @@ public actor Transitous: TrainProvider {
         }
         if let query { await Self.found.store(query, tripID: tripID, until: (status.stops.last?.arrival ?? now).addingTimeInterval(15 * 60)) }
         return status
+    }
+
+    /// The train's track, for one whose portal only lists the stops; nil while there are only straight lines.
+    public func track() async throws -> Route? {
+        let status = try await fetch()
+        return status.knowsTrack ? status.route : nil
     }
 
     /// Transitous renumbers trips when it reloads a feed, so a trip found by name can vanish under its old ID.

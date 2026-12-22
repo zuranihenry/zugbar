@@ -140,10 +140,12 @@ final class TrainMonitor {
     private(set) var history = TrainMonitor.loadHistory() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history") }
     }
-    /// Track shape for on-board trains, whose portals only list the stops. Borrowed from Transitous once per train.
+    /// Track shape for on-board trains, whose portals only list the stops. Borrowed from Transitous, once per train
+    /// as soon as it has one.
     private var onBoardRoutes: [String: Route] = [:]
     private var onBoardRouteRequests: Set<String> = []
-    /// When loading a route failed, e.g. because the train Wi-Fi had no internet yet; retried after two minutes.
+    /// When loading a route failed, e.g. because the train Wi-Fi had no internet yet, or Transitous no shape; retried
+    /// after two minutes.
     private var onBoardRouteFailures: [String: Date] = [:]
 
     private var provider: (any TrainProvider)?
@@ -413,8 +415,9 @@ final class TrainMonitor {
     @ObservationIgnored private var marker = GPSMarker()
     /// Holds the last good fix while a stale one lies behind the train.
     @ObservationIgnored private var gpsFilter = GPSFilter()
-    /// Where the router's GPS last put the followed train along its route, for moments without a fix.
-    @ObservationIgnored private var routerAlong: (train: String, along: Double)?
+    /// Where the router's GPS last had the followed train on its route, for moments without a fix. Not as meters along
+    /// it: a line that was straight from stop to stop gets longer once its shape is there.
+    @ObservationIgnored private var routerPlace: (train: String, position: Coordinate, heading: Double?)?
     private var frameTask: Task<Void, Never>?
 
     /// Maps on screen; the marker only needs smooth frames while one is.
@@ -485,7 +488,7 @@ final class TrainMonitor {
 
     /// A train followed online whose router GPS last had it on its line, and still answers with a recent fix.
     private func holdsMarker(for status: TrainStatus, at date: Date) -> Bool {
-        guard status.isOnline, let last = routerAlong, TrainName.same(last.train, status.trainName ?? "") else { return false }
+        guard status.isOnline, let last = routerPlace, TrainName.same(last.train, status.trainName ?? "") else { return false }
         return ride.holdsPosition(at: date)
     }
 
@@ -1067,7 +1070,7 @@ final class TrainMonitor {
         onBoardRouteRequests.insert(trainName)
         Task {
             // Needs the train Wi-Fi to have internet access; without it the map keeps straight lines between stops.
-            if let route = try? await Transitous(query: trainName).fetch().route {
+            if let route = try? await Transitous(query: trainName).track() {
                 onBoardRoutes[trainName] = route
                 onBoardRouteFailures[trainName] = nil
             } else {
@@ -1308,8 +1311,8 @@ final class TrainMonitor {
         guard let fix = ride.freshFix(at: Date()), isOnTrack(fix, of: status) else {
             // A moment without a fix, in a tunnel or under a station roof, doesn't put the train back where the times
             // say: it's still about where the GPS last had it.
-            if !ride.isGone, let last = routerAlong, TrainName.same(last.train, status.trainName ?? ""), let route = status.route {
-                return status.passingStops(at: last.along, on: route)
+            if !ride.isGone, let last = routerPlace, TrainName.same(last.train, status.trainName ?? ""), let route = status.route {
+                return status.passingStops(at: route.projection(of: last.position, heading: last.heading).along, on: route)
             }
             return status
         }
@@ -1322,7 +1325,7 @@ final class TrainMonitor {
            followsPick || status.waitingStop(boarding, at: Date()) == nil {
             // The smoothed heading even when slow, so a train standing on its way back stays on that leg.
             let along = route.projection(of: fix.coordinate, heading: ride.heading).along
-            routerAlong = (name, along)
+            routerPlace = (name, fix.coordinate, ride.heading)
             status = status.passingStops(at: along, on: route)
         }
         return status
@@ -1360,7 +1363,7 @@ final class TrainMonitor {
         // The next train's first fix shouldn't glide from where this one was.
         marker = GPSMarker()
         gpsFilter = GPSFilter()
-        routerAlong = nil
+        routerPlace = nil
         resetForecast()
     }
 

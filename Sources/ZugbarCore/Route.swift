@@ -210,6 +210,10 @@ public struct RouteEstimate: Sendable, Equatable {
 }
 
 extension TrainStatus {
+    /// Whether `route` is the track itself. Transitous sends straight lines from stop to stop for a trip it has no
+    /// shape for, at times also for one it has a shape for minutes later; a shape has dozens of points between two stops.
+    public var knowsTrack: Bool { route.map { $0.points.count >= 2 * stops.count } ?? false }
+
     /// The section the train is on, measured along `route`. `nil` before departure, at a stop or without a route.
     public func routeEstimate(at now: Date) -> RouteEstimate? {
         guard let route, route.length > 0,

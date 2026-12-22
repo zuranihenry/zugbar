@@ -222,7 +222,7 @@ struct CityNameTests {
     /// The shape is nearly all of a trip's data: fetched once, then left out of each update.
     @Test func fetchesTheShapeOnce() async throws {
         let stops = #""from":{"name":"Aheim","lat":50.0,"lon":9.0,"departure":"2099-10-06T10:00:00Z"},"to":{"name":"Beheim","lat":50.1,"lon":9.1,"arrival":"2099-10-06T11:00:00Z"}"#
-        let full = Data(#"{"legs":[{"mode":"HIGHSPEED_RAIL","displayName":"ICE 9",\#(stops),"legGeometry":{"points":"_ibE_mjB_ibE_mjB","precision":5}}]}"#.utf8)
+        let full = Self.trip(points: 5)
         let light = Data(#"{"legs":[{"mode":"HIGHSPEED_RAIL","displayName":"ICE 9",\#(stops),"legGeometry":{"points":"","precision":6}}]}"#.utf8)
         let asked = Asked()
         let loader: DataLoader = { url in
@@ -241,6 +241,41 @@ struct CityNameTests {
         #expect(third.route == first.route)
     }
 
+    /// At times Transitous has no shape for a trip and sends a line from stop to stop; minutes later it has one.
+    @Test func asksForTheShapeUntilThereIsOne() async throws {
+        let asked = Asked()
+        let provider = Transitous(tripID: "shape-later", label: "ICE 9") { url in
+            await asked.append(url.query?.contains("detailedLegs=false") != true)
+            return Self.trip(points: await asked.points)
+        }
+        for _ in 0..<2 { #expect(try await provider.fetch().route?.points.count == 2) }
+        await asked.set(points: 21)
+        for _ in 0..<2 { #expect(try await provider.fetch().route?.points.count == 21) }
+        #expect(await asked.shapes == [true, true, true, false])
+    }
+
+    /// The line for a train read from its portal is looked up once, so it has to be the real one.
+    @Test func aStraightLineIsNotATrack() async throws {
+        let straight = Transitous(tripID: "track-straight", label: "ICE 9") { _ in Self.trip(points: 2) }
+        #expect(try await straight.track() == nil)
+        let shaped = Transitous(tripID: "track-shaped", label: "ICE 9") { _ in Self.trip(points: 21) }
+        #expect(try await shaped.track()?.points.count == 21)
+    }
+
+    /// A trip between two stops, its line with this many points; 2 is straight from stop to stop.
+    static func trip(points: Int) -> Data {
+        let line = Route.encode((0..<points).map { index in
+            let part = Double(index) / Double(points - 1) / 10
+            return Coordinate(latitude: 50 + part, longitude: 9 + part)
+        }).replacingOccurrences(of: #"\"#, with: #"\\"#)
+        return Data(#"""
+        {"legs":[{"mode":"HIGHSPEED_RAIL","displayName":"ICE 9",
+          "from":{"name":"Aheim","lat":50.0,"lon":9.0,"departure":"2099-10-06T10:00:00Z"},
+          "to":{"name":"Beheim","lat":50.1,"lon":9.1,"arrival":"2099-10-06T11:00:00Z"},
+          "legGeometry":{"points":"\#(line)","precision":5}}]}
+        """#.utf8)
+    }
+
     @Test func connectionsRefreshWithoutTheShape() {
         #expect(Transitous.tripURL("t", shape: false).query?.contains("detailedLegs=false") == true)
         #expect(Transitous.tripURL("t", shape: true).query?.contains("detailedLegs") == false)
@@ -249,5 +284,8 @@ struct CityNameTests {
 
 private actor Asked {
     var shapes: [Bool] = []
+    /// How many points the line has in the answers.
+    var points = 2
     func append(_ shape: Bool) { shapes.append(shape) }
+    func set(points: Int) { self.points = points }
 }
