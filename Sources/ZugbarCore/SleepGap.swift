@@ -1,11 +1,15 @@
 import Foundation
 
-/// Tells whether what was last seen is from before the Mac slept: a train's times can have changed a lot meanwhile.
+/// Tells whether what was last seen is from before the Mac slept, or was on another train's Wi-Fi: a train's times can
+/// have changed a lot meanwhile.
 public struct SleepGap: Sendable {
     private var looked: Date?
     private var woken: Date?
 
     public init() {}
+
+    /// The train is followed again after another one: only what comes from `now` on counts, as after waking.
+    public mutating func tookBack(at now: Date) { woken = now }
 
     /// To be asked about once a second; a longer gap means the Mac slept. True until there's something newer than
     /// that, `seen`, but no longer than a minute: without network the old times are better than none.

@@ -767,6 +767,7 @@ final class TrainMonitor {
         otherTrain.tookBack()
         journey.takeBack()
         let now = Date()
+        sleepGap.tookBack(at: now)
         onBoardTrain = aside.onBoardTrain.map { ($0.name, Handover.deadline($0.until, backWith: journey.plan, now: now)) }
         savesTarget = false
         quietlySetTarget(aside.target)
@@ -1618,7 +1619,7 @@ final class TrainMonitor {
         if Int(date.timeIntervalSince1970) != Int(now.timeIntervalSince1970) {
             now = date
             trips.finishIfIdle()
-            // Not by the times from before a sleep.
+            // Not by the times from before a sleep or another train's Wi-Fi.
             if !sleepGap.isStale(seen: lastUpdate, at: date) { journey.remind(strings: strings) }
             // The last status may be from before the Wi-Fi went as the train pulled in.
             if let status, let lastUpdate, !demoMode { journey.notifyLateArrival(of: status, seen: lastUpdate, strings: strings) }

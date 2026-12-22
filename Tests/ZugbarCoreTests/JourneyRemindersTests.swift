@@ -94,6 +94,24 @@ struct JourneyRemindersTests {
         #expect(said(woken: 47, delay: 0, updated: nil) == ["48: 12", "55: 5"])
     }
 
+    /// On another train's Wi-Fi from minute 40 to 56, whose portal was seen until then; the own train is late meanwhile.
+    @Test func afterAnotherTrainsWiFiItGoesByNewTimes() {
+        var reminders = JourneyReminders(), gap = SleepGap()
+        var said: [String] = []
+        for second in 0...(100 * 60) {
+            let minute = Double(second) / 60, now = start.addingTimeInterval(Double(second))
+            if minute == 56 { gap.tookBack(at: now) }
+            let isUpdated = minute >= 56.5
+            let isStale = gap.isStale(seen: isUpdated ? now : min(now, minutes(55.9)), at: now)
+            guard !isStale, minute < 40 || minute >= 56 else { continue }
+            let status = train(delay: isUpdated ? 30 : 0, passed: true)
+            for case .arrivingSoon(_, let minutes, _) in reminders.due(status, plan: plan, settings: .init(), at: now) {
+                said.append("\(Int(minute)): \(minutes)")
+            }
+        }
+        #expect(said == ["75: 15", "85: 5"])
+    }
+
     @Test func whatTheUserJustPlannedIsntNews() {
         var reminders = JourneyReminders()
         #expect(said(from: 57, to: 60, &reminders) { _ in train(passed: true) }.isEmpty)
