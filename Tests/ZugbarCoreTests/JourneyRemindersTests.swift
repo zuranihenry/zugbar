@@ -68,6 +68,32 @@ struct JourneyRemindersTests {
         #expect(reminders.due(train(passed: true), plan: plan, settings: .init(), at: minutes(61)).isEmpty)
     }
 
+    /// Asleep on the way, with another arrival than before once there's an update, or none at all.
+    @Test func afterASleepItGoesByNewTimes() {
+        func said(woken: Double, delay: Double, updated: Double?) -> [String] {
+            var reminders = JourneyReminders(), gap = SleepGap()
+            var said: [String] = []
+            for second in 0...(100 * 60) {
+                let minute = Double(second) / 60, now = start.addingTimeInterval(Double(second))
+                guard minute < 20 || minute >= woken else { continue }
+                let isUpdated = updated.map { minute >= $0 } == true
+                guard !gap.isStale(seen: minute < 20 ? now : isUpdated ? now : minutes(20), at: now) else { continue }
+                let status = train(delay: isUpdated ? delay : 0, passed: true)
+                for case .arrivingSoon(_, let minutes, _) in reminders.due(status, plan: plan, settings: .init(), at: now) {
+                    said.append("\(Int(minute)): \(minutes)")
+                }
+            }
+            return said
+        }
+        // Later than it was: nothing about the old time, and both reminders for the new one.
+        #expect(said(woken: 56, delay: 30, updated: 56.1) == ["75: 15", "85: 5"])
+        // Past the old time.
+        #expect(said(woken: 61, delay: 5, updated: 61.1) == ["61: 4"])
+        #expect(said(woken: 47, delay: 0, updated: 47.1) == ["47: 13", "55: 5"])
+        // Without network the old times have to do, after a minute.
+        #expect(said(woken: 47, delay: 0, updated: nil) == ["48: 12", "55: 5"])
+    }
+
     @Test func whatTheUserJustPlannedIsntNews() {
         var reminders = JourneyReminders()
         #expect(said(from: 57, to: 60, &reminders) { _ in train(passed: true) }.isEmpty)

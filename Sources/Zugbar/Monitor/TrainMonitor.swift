@@ -185,6 +185,7 @@ final class TrainMonitor {
     @ObservationIgnored private var networkRouter: String?
     @ObservationIgnored private var wasOffline = false
     @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var sleepGap = SleepGap()
     private let pathMonitor = NWPathMonitor()
     private let client: TransitousClient
 
@@ -1558,7 +1559,8 @@ final class TrainMonitor {
         if Int(date.timeIntervalSince1970) != Int(now.timeIntervalSince1970) {
             now = date
             trips.finishIfIdle()
-            journey.remind(strings: strings)
+            // Not by the times from before a sleep.
+            if !sleepGap.isStale(seen: lastUpdate, at: date) { journey.remind(strings: strings) }
             // The last status may be from before the Wi-Fi went as the train pulled in.
             if let status, let lastUpdate, !demoMode { journey.notifyLateArrival(of: status, seen: lastUpdate, strings: strings) }
             // Picks up the setting being switched on and the train entering a new section without waiting for the next poll.
