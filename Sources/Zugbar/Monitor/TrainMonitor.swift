@@ -126,10 +126,7 @@ final class TrainMonitor {
                 ride.superseded()
                 // No reminders for the train followed before, also when the new one isn't found.
                 if let plan = journey.plan, !TrainName.same(manualTarget.label, plan.trainName) { journey.lastSnapshot = nil }
-                if restartsOnTargetChange, Handover.isNewRide(manualTarget.label, plan: journey.plan, now: Date()) {
-                    journey.clear()
-                    journey.lastSnapshot = nil
-                }
+                if restartsOnTargetChange { isNewlyFollowed = true }
             }
             lookupOutages = 0
             if restartsOnTargetChange { restart() }
@@ -137,6 +134,8 @@ final class TrainMonitor {
     }
     @ObservationIgnored private var restartsOnTargetChange = true
     @ObservationIgnored private var savesTarget = true
+    /// The user chose the train, or the GPS found it, and it wasn't looked up yet.
+    @ObservationIgnored private var isNewlyFollowed = false
     @ObservationIgnored private var targetChosen = UserDefaults.standard.object(forKey: "manualTargetChosen") as? Date
     /// What was followed, while the portal of another train answers; its plan is put aside in `journey`. What's saved
     /// stays as it is.
@@ -444,6 +443,7 @@ final class TrainMonitor {
     private func follow(_ target: ManualTarget) {
         guard manualTarget == target else { return manualTarget = target }
         // Chosen again: meant from now on, and looked for right away.
+        isNewlyFollowed = true
         saveTarget()
         restart()
     }
@@ -1169,6 +1169,13 @@ final class TrainMonitor {
             journey.plan = Handover.plan(after: connection, from: plan)
             journey.lastSnapshot = nil
         }
+        if isNewlyFollowed, newStatus.isOnline {
+            isNewlyFollowed = false
+            if Handover.isNewRide(newStatus, plan: journey.plan, now: Date()) {
+                journey.clear()
+                journey.lastSnapshot = nil
+            }
+        }
         // On board: the train's own portal, or the train picked from its router's GPS.
         let picked = manualTarget == nil && newStatus.isOnline && !ride.isGone
             && ride.pick.map { TrainName.same($0.label, newStatus.trainName ?? "") } == true
@@ -1476,6 +1483,7 @@ final class TrainMonitor {
         // Not a manual target: that would be remembered after leaving the train and keep a portal from taking over.
         let pick = RouterRide.Pick(tripID: train.tripID, label: train.name)
         ride.picked(pick)
+        isNewlyFollowed = true
         await lookUp(pick)
     }
 

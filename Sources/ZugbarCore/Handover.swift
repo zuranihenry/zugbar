@@ -72,11 +72,21 @@ public enum Handover {
         return chosen > arrival
     }
 
-    /// Whether the train the user chooses, `label`, is another one than that of `plan`, though named the same: e.g. the way
-    /// back on an S-Bahn line. Where they got off then isn't where they want to now.
-    public static func isNewRide(_ label: String, plan: JourneyPlan?, now: Date) -> Bool {
-        guard let plan else { return false }
-        return plan.isDone(at: now) && TrainName.same(label, plan.trainName)
+    /// Whether the train newly followed, `status`, is another one than that of `plan`, though named the same, and the ride
+    /// planned is over: e.g. the way back on an S-Bahn line. Where they got off then isn't where they want to now. By the
+    /// timetable, as the train may be chosen again because it's late.
+    public static func isNewRide(_ status: TrainStatus, plan: JourneyPlan?, now: Date) -> Bool {
+        guard let plan, plan.connection == nil, let name = status.trainName, TrainName.same(name, plan.trainName) else { return false }
+        guard let station = plan.arrivalStation, let planned = plan.scheduledTrainArrival,
+              let index = status.stops.firstIndex(where: { StationName.same($0.name, station) }),
+              let scheduled = status.stops[index].scheduledArrival ?? status.stops[index].scheduledDeparture
+        else { return plan.isDone(at: now) }
+        if abs(scheduled.timeIntervalSince(planned)) <= 3 * 60 { return false }
+        if plan.isDone(at: now) { return true }
+        // Just in, or pulling in. Unless they missed it and take the next one to the same place.
+        guard let arrival = plan.trainArrival, arrival <= now.addingTimeInterval(3 * 60) else { return false }
+        let boarding = status.waitingStop(plan.boardingStopID, at: now)
+        return !status.stops[..<index].contains { $0.id == boarding?.id }
     }
 
     /// The plan's destination among the stops of `status`, when it's the planned train and stops there.
@@ -252,6 +262,7 @@ public enum Handover {
         }
         plan.plannedArrival = previous?.plannedArrival ?? plan.route.last?.scheduledFinalArrival ?? connection.scheduledFinalArrival
         plan.trainArrival = connection.finalArrival
+        plan.scheduledTrainArrival = connection.scheduledFinalArrival
         plan.arrivalStation = connection.finalStop
         plan.boarded = previous?.boarded
         return plan

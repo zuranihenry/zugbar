@@ -278,18 +278,64 @@ struct HandoverTests {
         #expect(Handover.isChosenAfterArrival(minutes(-5), plan: plan, status: run(arrivingAtB: minutes(-20))))
     }
 
-    /// Out on the S 3, got off at noon, and back on it: that's known by the same name.
-    @Test func theWayBackOnTheSameLineIsAnotherRide() {
-        var out = JourneyPlan(trainName: "S 3", destinationStopID: "b")
-        out.trainArrival = minutes(-120)
-        #expect(Handover.isNewRide("S 3 → Altdorf", plan: out, now: now))
-        #expect(!Handover.isNewRide("S 4 → Altdorf", plan: out, now: now))
-        #expect(!Handover.isNewRide("S 3 → Altdorf", plan: nil, now: now))
-        // Still on the way, just in, or not known: that train is meant.
-        for arrival in [minutes(10), minutes(-10), nil] {
-            out.trainArrival = arrival
-            #expect(!Handover.isNewRide("S 3 → Altdorf", plan: out, now: now))
+    /// The S 3, at Bstadt `minute` minutes from now by the timetable, `late` minutes late; the other way from Cstadt.
+    func s3(_ name: String = "S 3", atB minute: Double, late: Double = 0, back: Bool = false) -> TrainStatus {
+        func stop(_ id: String, _ station: String, _ time: Double) -> Stop {
+            Stop(id: id, name: station, scheduledArrival: minutes(time), expectedArrival: minutes(time + late),
+                 scheduledDeparture: minutes(time), expectedDeparture: minutes(time + late))
         }
+        let ends = [stop("a", "Astadt", minute + (back ? 20 : -20)), stop("c", "Cstadt", minute + (back ? -20 : 20))]
+        let between = stop("b", "Bstadt", minute)
+        return TrainStatus(provider: "Transitous", trainName: name,
+                           stops: back ? [ends[1], between, ends[0]] : [ends[0], between, ends[1]])
+    }
+
+    func toB(on status: TrainStatus, boarding: String? = nil) -> JourneyPlan {
+        var plan = JourneyPlan(trainName: "S 3", boardingStopID: boarding, destinationStopID: "b")
+        plan.noteArrival(in: status)
+        return plan
+    }
+
+    /// Out on the S 3, got off at Bstadt, and back on it: that's known by the same name.
+    @Test func theWayBackOnTheSameLineIsAnotherRide() {
+        for arrival in [-120.0, -7, 2] {
+            let out = toB(on: s3(atB: arrival), boarding: "a")
+            #expect(Handover.isNewRide(s3(atB: 6, back: true), plan: out, now: now) == true, "in at \(arrival)")
+            #expect(!Handover.isNewRide(s3("S 4", atB: 6, back: true), plan: out, now: now))
+        }
+        #expect(!Handover.isNewRide(s3(atB: 6, back: true), plan: nil, now: now))
+        // The first one was late.
+        #expect(Handover.isNewRide(s3(atB: 6, back: true), plan: toB(on: s3(atB: -10, late: 9)), now: now))
+        // On with the next one.
+        #expect(Handover.isNewRide(s3(atB: 4), plan: toB(on: s3(atB: -7), boarding: "a"), now: now))
+        // Still on the way: another one to the same place.
+        #expect(!Handover.isNewRide(s3(atB: 20), plan: toB(on: s3(atB: 10)), now: now))
+        #expect(!Handover.isNewRide(s3(atB: 6, back: true), plan: JourneyPlan(trainName: "S 3", destinationStopID: "b"), now: now))
+        // Still to change there.
+        var changing = toB(on: s3(atB: -120))
+        changing.connection = connection
+        #expect(!Handover.isNewRide(s3(atB: 6, back: true), plan: changing, now: now))
+    }
+
+    /// Nothing got through for a while, and the user chooses the train again: it's in much later than was known.
+    @Test func theLateTrainChosenAgainIsTheSameRide() {
+        let known = toB(on: s3(atB: -18))
+        #expect(!Handover.isNewRide(s3(atB: -18, late: 35), plan: known, now: now))
+        #expect(!Handover.isNewRide(s3(atB: -18, late: 35), plan: known, now: minutes(-10)))
+    }
+
+    /// Missed, and the next one is taken from the same stop.
+    @Test func theNextTrainInsteadOfAMissedOneKeepsThePlan() {
+        #expect(!Handover.isNewRide(s3(atB: 25), plan: toB(on: s3(atB: -5), boarding: "a"), now: now))
+    }
+
+    /// Saved by an older version, or the train doesn't call there: by the time since the arrival.
+    @Test func withoutTheTimetableTheRideIsOverAfterAWhile() {
+        var plan = JourneyPlan(trainName: "S 3", destinationStopID: "b")
+        plan.trainArrival = minutes(-10)
+        #expect(!Handover.isNewRide(s3(atB: 4), plan: plan, now: now))
+        plan.trainArrival = minutes(-20)
+        #expect(Handover.isNewRide(s3(atB: 4), plan: plan, now: now))
     }
 
     /// What was known of the connection is minutes old when the train gets in: it's asked about once more.
