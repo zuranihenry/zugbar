@@ -25,6 +25,9 @@ final class StationSearch {
 
     @ObservationIgnored private var liveTrainsLoaded: Date?
     @ObservationIgnored private var liveTrainsLoading = false
+    @ObservationIgnored private var liveTrainsBackoff = Backoff(first: 160, longest: 15 * 60)
+    /// Seconds until an open list is refreshed; longer where the last loads didn't get through.
+    @ObservationIgnored private(set) var liveTrainsPause: TimeInterval = 160
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     private let client: TransitousClient
     /// Whether the picker is on screen, i.e. no train is followed; departures stop reloading otherwise.
@@ -70,7 +73,9 @@ final class StationSearch {
         Task {
             defer { liveTrainsLoading = false }
             // Only a successful load counts, so a failed one is retried the next time the list is shown.
-            guard let trains = try? await client.liveTrains() else { return }
+            guard let trains = try? await client.liveTrains() else { return liveTrainsPause = liveTrainsBackoff.failed() }
+            liveTrainsBackoff.succeeded()
+            liveTrainsPause = 160
             liveTrains = trains
             liveTrainsLoaded = Date()
         }

@@ -134,6 +134,9 @@ final class TrainMonitor {
     @ObservationIgnored private var borrowedStops = BorrowedStops()
     /// The train whose stops were last looked up for that, and when to look again.
     @ObservationIgnored private var stopsLookup: (train: String, next: Date)?
+    @ObservationIgnored private var stopsBackoff = TrainMonitor.lookupBackoff
+    /// Each lookup may be a map of all trains, on a Wi-Fi that hardly gets anything through.
+    private static let lookupBackoff = Backoff(first: 30, longest: 10 * 60)
 
     var trainDraft = ""
 
@@ -144,9 +147,9 @@ final class TrainMonitor {
     /// as soon as it has one.
     private var onBoardRoutes: [String: Route] = [:]
     private var onBoardRouteRequests: Set<String> = []
-    /// When loading a route failed, e.g. because the train Wi-Fi had no internet yet, or Transitous no shape; retried
-    /// after two minutes.
-    private var onBoardRouteFailures: [String: Date] = [:]
+    /// Trains whose route couldn't be loaded, e.g. because the train Wi-Fi had no internet yet, or Transitous no shape,
+    /// and when to try again.
+    @ObservationIgnored private var onBoardRouteFailures: [String: (next: Date, backoff: Backoff)] = [:]
 
     private var provider: (any TrainProvider)?
     private var failures = 0
@@ -1066,7 +1069,7 @@ final class TrainMonitor {
 
     private func loadOnBoardRoute(for trainName: String) {
         guard !onBoardRouteRequests.contains(trainName) else { return }
-        if let failed = onBoardRouteFailures[trainName], Date().timeIntervalSince(failed) < 120 { return }
+        if let failed = onBoardRouteFailures[trainName], Date() < failed.next { return }
         onBoardRouteRequests.insert(trainName)
         Task {
             // Needs the train Wi-Fi to have internet access; without it the map keeps straight lines between stops.
@@ -1074,7 +1077,8 @@ final class TrainMonitor {
                 onBoardRoutes[trainName] = route
                 onBoardRouteFailures[trainName] = nil
             } else {
-                onBoardRouteFailures[trainName] = Date()
+                var backoff = onBoardRouteFailures[trainName]?.backoff ?? Self.lookupBackoff
+                onBoardRouteFailures[trainName] = (Date().addingTimeInterval(backoff.failed()), backoff)
             }
             onBoardRouteRequests.remove(trainName)
         }
@@ -1101,7 +1105,11 @@ final class TrainMonitor {
     private var stopsInterval: TimeInterval { DataSaver.shared.isOn ? 120 : 60 }
 
     private func lookUpStops(of trainName: String) {
-        if let last = stopsLookup, last.train == trainName, Date() < last.next { return }
+        if let last = stopsLookup, last.train == trainName {
+            if Date() < last.next { return }
+        } else {
+            stopsBackoff = Self.lookupBackoff
+        }
         // Longer than a lookup takes, so there's only one at a time.
         stopsLookup = (trainName, Date().addingTimeInterval(120))
         Task {
@@ -1109,8 +1117,10 @@ final class TrainMonitor {
             found?.trainName = trainName
             guard stopsLookup?.train == trainName else { return }
             // Without internet, or no such train online: what's there stays, and the portal's speed and GPS show anyway.
-            stopsLookup?.next = Date().addingTimeInterval(found == nil ? 30 : stopsInterval)
-            if let found { borrowedStops.take(found, at: Date()) }
+            stopsLookup?.next = Date().addingTimeInterval(found == nil ? stopsBackoff.failed() : stopsInterval)
+            guard let found else { return }
+            stopsBackoff.succeeded()
+            borrowedStops.take(found, at: Date())
         }
     }
 
