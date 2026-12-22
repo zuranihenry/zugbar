@@ -102,12 +102,16 @@ public struct RouterRide: Sendable {
         rejected = []
         resetSearch()
         if pick != nil {
-            if let followDeadline { pickUntil = followDeadline } else { pick = nil }
+            pickUntil = followDeadline ?? pickUntil
+            if pickUntil == nil { pick = nil }
         }
     }
 
     /// The pick updated online; `deadline` is when following it would end without the router.
-    public mutating func followed(until deadline: Date) { followDeadline = deadline }
+    public mutating func followed(until deadline: Date) {
+        followDeadline = deadline
+        if pickUntil != nil { pickUntil = deadline }
+    }
 
     /// Joining a network may mean another train: start over, but keep following the pick until it's shown wrong.
     public mutating func joinedNetwork() {
@@ -145,6 +149,13 @@ public struct RouterRide: Sendable {
         misses = 0
         lookupFailures = 0
         stops = StopCheck()
+    }
+
+    /// Back to the pick after the portal of another train led for a while. Its router may be gone by now and there may
+    /// be no network yet to look it up: it's kept until `deadline` all the same.
+    public mutating func tookBack(_ pick: Pick, until deadline: Date) {
+        picked(pick)
+        pickUntil = deadline
     }
 
     /// The pick to follow, if any: after the router went away, only until its deadline.

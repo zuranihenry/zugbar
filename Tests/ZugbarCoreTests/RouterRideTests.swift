@@ -287,6 +287,29 @@ struct RouterRideTests {
         #expect(notFollowed.pick == nil)
     }
 
+    /// The Mac was on the Wi-Fi of the train across the platform, and there's no network yet to look up the own one.
+    @Test func thePickIsKeptAfterAnotherTrainsWiFi() {
+        let pick = RouterRide.Pick(tripID: "t", label: "RB 1")
+        let deadline = start.addingTimeInterval(15 * 60), later = start.addingTimeInterval(40 * 60)
+        // Its router was gone before, or goes once on the next network.
+        for isGone in [true, false] {
+            var ride = RouterRide()
+            ride.picked(pick)
+            if isGone { for _ in 0..<6 { ride.unreachable() } }
+            ride.superseded()
+            ride.tookBack(pick, until: deadline)
+            ride.joinedNetwork()
+            for _ in 0..<6 { ride.unreachable() }
+            var given = ride
+            #expect(ride.pickToFollow(at: start.addingTimeInterval(14 * 60)) == pick)
+            #expect(given.pickToFollow(at: deadline) == nil)
+            // Looked up at last: until it gets in.
+            ride.followed(until: later)
+            #expect(ride.pickToFollow(at: deadline) == pick)
+            #expect(ride.pickToFollow(at: later) == nil)
+        }
+    }
+
     @Test func stoppedSticksUntilTheRideEnds() {
         var ride = RouterRide()
         ride.received(fix(0), at: start)

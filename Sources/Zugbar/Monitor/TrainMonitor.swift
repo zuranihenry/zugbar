@@ -136,7 +136,7 @@ final class TrainMonitor {
     @ObservationIgnored private var targetChosen = UserDefaults.standard.object(forKey: "manualTargetChosen") as? Date
     /// What was followed, while the portal of another train answers; its plan is put aside in `journey`. What's saved
     /// stays as it is.
-    @ObservationIgnored private var aside: (target: ManualTarget?, onBoardTrain: (name: String, until: Date)?)?
+    @ObservationIgnored private var aside: (target: ManualTarget?, onBoardTrain: (name: String, until: Date)?, pick: RouterRide.Pick?)?
     @ObservationIgnored private var otherTrain = OtherTrainWatch()
     /// The train the user changed from at the plan's destination. Its portal is ignored for a while,
     /// so the Wi-Fi still reaching the platform doesn't pull tracking back to it.
@@ -722,7 +722,6 @@ final class TrainMonitor {
         if first.stops.isEmpty { await rememberTrip(of: first) }
         guard !Task.isCancelled else { return false }
         provider = found
-        ride.superseded()
         apply(first)
         return true
     }
@@ -740,7 +739,7 @@ final class TrainMonitor {
         case .leads:
             forgetFollowed()
         case .putAside:
-            aside = (manualTarget, onBoardTrain)
+            aside = (manualTarget, onBoardTrain, ride.pick)
             onBoardTrain = nil
             savesTarget = false
             quietlySetTarget(nil)
@@ -767,10 +766,12 @@ final class TrainMonitor {
         self.aside = nil
         otherTrain.tookBack()
         journey.takeBack()
-        onBoardTrain = aside.onBoardTrain.map { ($0.name, Handover.deadline($0.until, backWith: journey.plan, now: Date())) }
+        let now = Date()
+        onBoardTrain = aside.onBoardTrain.map { ($0.name, Handover.deadline($0.until, backWith: journey.plan, now: now)) }
         savesTarget = false
         quietlySetTarget(aside.target)
         savesTarget = true
+        if let pick = aside.pick { ride.tookBack(pick, until: now.addingTimeInterval(15 * 60)) }
     }
 
     /// The other train is gone without the user having ridden it, unless they planned to.
@@ -1124,7 +1125,10 @@ final class TrainMonitor {
     private func apply(_ newStatus: TrainStatus) {
         guard !Task.isCancelled else { return }
         lookupOutages = 0
-        if !newStatus.isOnline, !demoMode { met(newStatus) }
+        if !newStatus.isOnline, !demoMode {
+            met(newStatus)
+            ride.superseded()
+        }
         var newStatus = newStatus
         let anotherTrain = status?.trainName.flatMap { old in newStatus.trainName.map { !TrainName.same(old, $0) } } ?? false
         if anotherTrain { gpsFilter = GPSFilter() }
