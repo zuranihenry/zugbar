@@ -239,6 +239,61 @@ struct HandoverTests {
         #expect(!Handover.hasReached(plan: nil, status: run(arrivingAtB: minutes(-20)), now: now, grace: 15 * 60))
     }
 
+    /// What was known of the connection is minutes old when the train gets in: it's asked about once more.
+    @Test func aConnectionIsAskedAboutBeforeItsCalledMissed() async throws {
+        let start = now
+        @Sendable func time(_ minutes: Double) -> String { start.addingTimeInterval(minutes * 60).formatted(.iso8601) }
+        var known = Connection(tripID: "t", name: "RE 1", headsign: nil, station: "Astadt Hbf", scheduledDeparture: minutes(-5),
+                               expectedDeparture: nil, track: "3", finalStop: "Bstadt Hbf", finalArrival: minutes(70))
+        #expect(Handover.needsReplacement(known, arrival: now))
+
+        /// `leaves`: when the connection really does; `offline`: the path that doesn't get through.
+        func resolve(leaves: Double?, cancelled: Bool = false, offline: String? = nil, _ connection: Connection) async -> (LostConnection, [String]) {
+            let asked = PathLog()
+            let client = TransitousClient { url in
+                await asked.add(url.lastPathComponent)
+                if url.lastPathComponent == offline { throw URLError(.notConnectedToInternet) }
+                switch url.lastPathComponent {
+                case "trip":
+                    guard let leaves else { throw ProviderError.badStatus(404) }
+                    return Data("""
+                    {"legs":[{"mode":"REGIONAL_RAIL","displayName":"RE 1","cancelled":\(cancelled),
+                      "from":{"name":"Astadt Hbf","stopId":"n","departure":"\(time(leaves))",
+                              "scheduledDeparture":"\(time(-5))"},
+                      "to":{"name":"Bstadt Hbf","stopId":"r","arrival":"\(time(70))"}}]}
+                    """.utf8)
+                case "geocode": return Data(#"[{"type":"STOP","id":"x","name":"X","modes":["REGIONAL_RAIL"]}]"#.utf8)
+                case "plan":
+                    return Data("""
+                    {"itineraries":[{"legs":[{"mode":"REGIONAL_RAIL","tripId":"later","displayName":"RE 3",
+                      "from":{"name":"X","departure":"\(time(30))"},
+                      "to":{"name":"Y","arrival":"\(time(90))"}}]}]}
+                    """.utf8)
+                default: throw ProviderError.badStatus(404)
+                }
+            }
+            let found = await client.resolve(connection, arrival: now, to: nil)
+            return (found, await asked.paths)
+        }
+
+        // It waited.
+        guard case (.catchable(let waiting), let asked) = await resolve(leaves: 3, known) else { return #expect(Bool(false)) }
+        #expect(waiting.departure == minutes(3))
+        #expect(asked == ["trip"])
+        // Gone, cancelled, or its trip isn't known any more.
+        for (leaves, cancelled) in [(-4.0 as Double?, false), (3, true), (nil, false)] {
+            guard case (.replaced(let next), _) = await resolve(leaves: leaves, cancelled: cancelled, known) else { return #expect(Bool(false)) }
+            #expect(next.map(\.name) == ["RE 3"])
+            #expect(next[0].station == "Astadt Hbf")
+        }
+        // Without network nothing is said about it, whichever question fails.
+        #expect(await resolve(leaves: 3, offline: "trip", known).0 == .noNetwork)
+        #expect(await resolve(leaves: -4, offline: "plan", known).0 == .noNetwork)
+        // One that was shared has no trip yet.
+        known.portalStationID = "shared"
+        #expect(await !resolve(leaves: 3, known).1.contains("trip"))
+    }
+
     /// The next train of that name, or tomorrow's, isn't the one a plan or a typed name was meant for.
     @Test func whatBelongsToARideGoesWithIt() {
         func hours(_ value: Double) -> Date { minutes(value * 60) }
@@ -473,4 +528,10 @@ struct TrainNameTests {
         #expect(Handover.plan(after: third, from: plan, now: now).route == [fourth])
         #expect(Handover.boardedConnection(plan: plan, trainName: "RB 9", now: minutes(55)) == nil)
     }
+}
+
+/// What a stubbed loader was asked for, in order.
+private actor PathLog {
+    private(set) var paths: [String] = []
+    func add(_ path: String) { paths.append(path) }
 }

@@ -890,18 +890,28 @@ final class TrainMonitor {
             }
             findingReplacement = true
             let title = connection.cancelled ? strings.connectionCancelled : strings.connectionMissed
+            let after = arrival ?? Date()
             Task {
-                let (next, networkError) = await replacement(for: connection, to: plan.finalStop, after: arrival ?? Date())
-                replacementSearch = (connection.tripID, Date(), networkError, arrival ?? Date())
+                let found = await client.resolve(connection, arrival: after, to: plan.finalStop, minTransfer: minTransfer)
                 findingReplacement = false
-                if let next {
+                // The user changed the plan meanwhile, or started the demo.
+                guard !demoMode, let current = journey.plan?.connection, current.tripID == connection.tripID else { return }
+                if case .catchable(var waiting) = found {
+                    waiting.seat = current.seat
+                    journey.plan?.connection = waiting
+                    return followConnection()
+                }
+                replacementSearch = (connection.tripID, Date(), found == .noNetwork, after)
+                switch found {
+                case .replaced(let next):
                     Notifier.post(title: title, body: strings.nextRoute(next))
                     journey.plan?.route = next
                     followConnection()
-                } else if !networkError {
+                case .noNextTrain:
                     Notifier.post(title: title, body: strings.noNextTrain)
                     // Nothing to change to: the train is then followed only to the destination, as without a connection.
-                    if journey.plan?.connection?.tripID == connection.tripID { journey.plan?.connection = nil }
+                    journey.plan?.connection = nil
+                case .catchable, .noNetwork: break
                 }
             }
             return
@@ -922,27 +932,7 @@ final class TrainMonitor {
     /// `after`: when the train got in, kept for a retry once its status is gone.
     @ObservationIgnored private var replacementSearch: (tripID: String, at: Date, networkError: Bool, after: Date)?
 
-    /// The next way from where `connection` leaves to `final`, where the journey ends, or else to where the
-    /// connection itself goes: the trains to take, and whether the search failed for lack of network.
-    private func replacement(
-        for connection: Connection, to final: String?, after earliest: Date
-    ) async -> (next: [Connection]?, networkError: Bool) {
-        guard let final = final ?? connection.finalStop else { return (nil, false) }
-        do {
-            guard let from = try await client.stations(matching: connection.station).first,
-                  let to = try await client.stations(matching: final).first
-            else { return (nil, false) }
-            let options = try await client.routes(
-                from: from, to: to, after: earliest, regional: true,
-                minTransfer: UserDefaults.standard.integer(forKey: "minTransferMinutes")
-            )
-            guard var next = Handover.replacement(for: connection, in: options, after: earliest) else { return (nil, false) }
-            next[0].station = connection.station
-            return (next, false)
-        } catch {
-            return (nil, error.isTransientNetwork)
-        }
-    }
+    private var minTransfer: Int { UserDefaults.standard.integer(forKey: "minTransferMinutes") }
 
     /// Missed the train, or would rather take a later one: before changing, swaps the planned connection
     /// for the next one; after changing, follows the next train between the same two stops instead.
@@ -962,7 +952,7 @@ final class TrainMonitor {
         let following = plan.connection == nil
         Task {
             let earliest = (leg.departure ?? Date()).addingTimeInterval(60)
-            guard let next = await replacement(for: leg, to: plan.finalStop, after: earliest).next else {
+            guard let next = try? await client.nextRoute(for: leg, to: plan.finalStop, after: earliest, minTransfer: minTransfer) else {
                 Notifier.post(title: strings.takeNextTrain, body: strings.noNextTrain, force: true)
                 return
             }
