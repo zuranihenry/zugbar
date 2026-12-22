@@ -140,17 +140,84 @@ struct OtherTrainTests {
         #expect(!Handover.isOnPlanned(seen, trains: [nil, nil], now: minutes(15)))
     }
 
-    /// Got off at the destination, at minute 0: the next train is the one the user is on now.
+    /// Due at the destination, Astadt, at minute 0, by the last that was known.
+    var toAstadt: JourneyPlan {
+        var plan = JourneyPlan(trainName: "ICE 9201", destinationStopID: "y")
+        plan.noteArrival(in: TrainStatus(provider: "DB", trainName: "ICE 9201", stops: [
+            Stop(id: "x", name: "Zstadt", scheduledDeparture: minutes(-30)), Stop(id: "y", name: "Astadt", scheduledArrival: start),
+        ]))
+        plan.boarded = minutes(-5)
+        return plan
+    }
+
+    /// Another train through Astadt: there from `arrives` to `leaves`, before or after Mstadt.
+    func through(arrives: Double, leaves: Double, speed: Int? = 0, passed: Bool = false, cancelled: Bool = false) -> TrainStatus {
+        TrainStatus(provider: "DB", trainName: "ICE 9203", speed: speed, stops: [
+            Stop(id: "m", name: "Mstadt", scheduledDeparture: minutes(arrives - 60), passed: true),
+            Stop(id: "a", name: "Astadt", scheduledArrival: minutes(arrives), scheduledDeparture: minutes(leaves), passed: passed, cancelled: cancelled),
+            Stop(id: "b", name: "Bstadt", scheduledArrival: minutes(leaves + 90)),
+        ])
+    }
+
+    func gotOff(at portal: TrainStatus, plan: JourneyPlan?, target: String? = nil, chosen: Situation? = nil, now: Date) -> Bool {
+        Handover.gotOff(at: portal, target: target, plan: plan, chosen: chosen, now: now)
+    }
+
+    /// Got off at the destination: the next train is the one the user is on now, wherever they take it after a while, and
+    /// right away where they got off.
     @Test func aRideThatsDoneIsntKeptNextToTheNextTrain() {
-        var done = JourneyPlan(trainName: "ICE 9201", destinationStopID: "y")
-        done.trainArrival = start
-        done.boarded = minutes(5)
+        var done = toAstadt
         #expect(Handover.isOnPlanned(done, trains: ["ICE 9201"], now: minutes(10)))
         #expect(!Handover.isOnPlanned(done, trains: ["ICE 9201"], now: minutes(20)))
         #expect(!Handover.isOnPlanned(done, trains: [nil, nil], now: minutes(20)))
+        // One that starts there, waits, has been there all along, or was seen only once it left.
+        #expect(gotOff(at: ice(), plan: done, now: minutes(8)))
+        #expect(gotOff(at: through(arrives: 7, leaves: 10), plan: done, now: minutes(8)))
+        #expect(gotOff(at: through(arrives: -4, leaves: 10), plan: done, now: minutes(8)))
+        #expect(gotOff(at: through(arrives: 7, leaves: 10, passed: true), plan: done, now: minutes(8)))
+        #expect(gotOff(at: through(arrives: 7, leaves: 10, speed: 120, passed: true), plan: done, now: minutes(12)))
+        // Its train is just getting in, or never called there.
+        #expect(!gotOff(at: ice(), plan: done, now: minutes(1)))
+        #expect(!gotOff(at: through(arrives: 7, leaves: 10, cancelled: true), plan: done, now: minutes(8)))
         // Still to change, e.g. to a train that waits.
         done.connection = plan.connection
         #expect(Handover.isOnPlanned(done, trains: [nil, nil], now: minutes(20)))
+        #expect(!gotOff(at: ice(), plan: done, now: minutes(8)))
+    }
+
+    /// The own train is held for longer than was known, next to one that goes to its destination as well, or comes from there.
+    @Test func aHeldTrainsPlanIsKeptNextToAnother() {
+        #expect(!gotOff(at: through(arrives: 25, leaves: 27), plan: toAstadt, now: minutes(8)))
+        #expect(!gotOff(at: through(arrives: -20, leaves: -18, passed: true), plan: toAstadt, now: minutes(8)))
+        #expect(!gotOff(at: through(arrives: 1, leaves: 2, passed: true), plan: toAstadt, now: minutes(12)))
+        #expect(!gotOff(at: through(arrives: -20, leaves: -18, speed: 120, passed: true), plan: toAstadt, now: minutes(8)))
+        #expect(Handover.isOnPlanned(toAstadt, trains: ["ICE 9201", nil], now: minutes(8)))
+    }
+
+    /// Who waits at Astadt for someone on the train is there all along: the train may just be late.
+    @Test func whoWaitsForTheTrainDidntGetOff() {
+        var awaited = toAstadt
+        awaited.boarded = nil
+        #expect(!gotOff(at: ice(), plan: awaited, now: minutes(8)))
+        #expect(gotOff(at: ice(), plan: awaited, chosen: .onBoard, now: minutes(8)))
+        awaited.boardingStopID = "x"
+        #expect(gotOff(at: ice(), plan: awaited, now: minutes(8)))
+        #expect(!gotOff(at: ice(), plan: awaited, chosen: .pickUp, now: minutes(8)))
+        #expect(!gotOff(at: ice(), plan: nil, now: minutes(8)))
+        // Another train was chosen since.
+        #expect(gotOff(at: ice(), plan: awaited, target: "ICE 9201 → Bstadt", now: minutes(8)))
+        #expect(!gotOff(at: ice(), plan: awaited, target: "ICE 9204", now: minutes(8)))
+    }
+
+    /// The next train's portal leads right away, also when it answered before the one followed was due.
+    @Test func theNextTrainIsntPutAside() {
+        var watch = OtherTrainWatch()
+        #expect(watch.met(ice(), follows: true, isMeant: false, isPlanned: false, gotOff: true, at: minutes(3)) == .leads)
+        var early = OtherTrainWatch()
+        #expect(early.met(ice(), follows: true, isMeant: false, isPlanned: false, at: minutes(1)) == .putAside)
+        #expect(early.met(ice(), follows: false, isMeant: false, isPlanned: false, gotOff: true, at: minutes(3)) == .leads)
+        // From then on that's the train followed.
+        #expect(early.met(ice(), follows: false, isMeant: false, isPlanned: false, at: minutes(4)) == .leads)
     }
 
     @Test func aTrainStandingAtThePlatformDoesntTakeOver() {

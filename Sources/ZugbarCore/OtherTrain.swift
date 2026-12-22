@@ -22,15 +22,20 @@ public struct OtherTrainWatch: Sendable {
     public init() {}
 
     /// `follows`: the user follows a train, or has a plan for the one they're on. `isMeant`: that's the portal's train,
-    /// see `Handover.isMeant`. `isPlanned`: they made a plan for the portal's train since it was put aside.
-    public mutating func met(_ portal: TrainStatus, follows: Bool, isMeant: Bool, isPlanned: Bool, at now: Date) -> Step {
+    /// see `Handover.isMeant`. `isPlanned`: they made a plan for the portal's train since it was put aside. `gotOff`: they
+    /// left the one followed where the portal's train is, see `Handover.gotOff`.
+    public mutating func met(_ portal: TrainStatus, follows: Bool, isMeant: Bool, isPlanned: Bool, gotOff: Bool = false, at now: Date) -> Step {
         guard let name = portal.trainName else { return .unchanged }
         if isMeant {
             other = nil
             defer { isAside = false }
             return isAside ? .takeBack : .leads
         }
-        guard isAside || follows else { return .leads }
+        if gotOff || !isAside && !follows {
+            other = nil
+            isAside = false
+            return .leads
+        }
         // Met again after its Wi-Fi dropped, the same train goes on counting.
         if other?.isStill(name, at: now) != true { other = OtherTrain(portal, name: name, at: now) }
         if other?.isRidden(portal, at: now) == true || isAside && isPlanned {
@@ -107,6 +112,21 @@ extension Handover {
         guard let plan, !plan.isDone(at: now) else { return false }
         if trains.contains(where: { $0.map { TrainName.same($0, plan.trainName) } == true }) { return true }
         return plan.boarded.map { now.timeIntervalSince($0) < 30 * 60 } == true
+    }
+
+    /// Whether the user, with nothing to change to, got off the plan's train by now where the portal's train is, or was
+    /// before it took them on. One that still has to get there, or came from there, stands next to the own train: that may
+    /// be held, and later than was known. `target`: the train they chose to follow. `chosen`: what they said about the
+    /// plan's train.
+    public static func gotOff(at portal: TrainStatus, target: String?, plan: JourneyPlan?, chosen: Situation?, now: Date) -> Bool {
+        guard let plan, plan.connection == nil, plan.isRidden(at: now, chosen: chosen),
+              target.map({ TrainName.same($0, plan.trainName) }) ?? true,
+              let station = plan.arrivalStation, let arrival = plan.trainArrival, arrival.addingTimeInterval(onlineGrace) <= now,
+              let stop = portal.stops.first(where: { !$0.cancelled && StationName.same($0.name, station) })
+        else { return false }
+        if let there = stop.arrival, there > now { return false }
+        let isGone = stop.passed && stop.departure.map { $0 <= now } ?? true
+        return !isGone || (portal.speed ?? 0) >= 20 && stop.departure.map { $0 >= arrival } ?? true
     }
 
     /// Whether the portal is of a train standing at the platform where the user waits for `shown`, another one. Without

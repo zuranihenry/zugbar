@@ -113,8 +113,13 @@ final class TrainMonitor {
     }
     /// For the train shown.
     var chosenSituation: Situation? {
-        get { choice.flatMap { choice in status?.trainName.map { TrainName.same($0, choice.train) } == true ? choice.situation : nil } }
+        get { chosenSituation(for: status?.trainName) }
         set { choice = newValue.flatMap { situation in status?.trainName.map { Choice(train: $0, situation: situation) } } }
+    }
+
+    private func chosenSituation(for train: String?) -> Situation? {
+        guard let choice, let train, TrainName.same(train, choice.train) else { return nil }
+        return choice.situation
     }
 
     /// Followed online when no on-board portal answers. On-board data always takes precedence.
@@ -745,8 +750,10 @@ final class TrainMonitor {
         let now = Date()
         // Shown until now may be one picked by GPS, which isn't kept as the train on board.
         let follows = manualTarget != nil || Handover.isOnPlanned(journey.plan, trains: [onBoardTrain?.name, status?.trainName], now: now)
-        let isMeant = Handover.isMeant(name, target: (aside?.target ?? manualTarget)?.label, plan: journey.planAside ?? journey.plan, now: now)
-        switch otherTrain.met(portal, follows: follows, isMeant: isMeant, isPlanned: journey.plan != nil, at: now) {
+        let target = (aside?.target ?? manualTarget)?.label, plan = journey.planAside ?? journey.plan
+        let isMeant = Handover.isMeant(name, target: target, plan: plan, now: now)
+        let gotOff = Handover.gotOff(at: portal, target: target, plan: plan, chosen: chosenSituation(for: plan?.trainName), now: now)
+        switch otherTrain.met(portal, follows: follows, isMeant: isMeant, isPlanned: journey.plan != nil, gotOff: gotOff, at: now) {
         case .leads:
             forgetFollowed()
         case .putAside:
