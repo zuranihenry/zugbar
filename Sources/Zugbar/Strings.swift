@@ -286,7 +286,10 @@ struct Strings {
     var swapDirection: String { t("Swap", "Tauschen") }
     var departAt: String { t("Leave", "Ab") }
     var arriveBy: String { t("Arrive", "An") }
-    var regionalShort: String { t("Regional", "Regional") }
+    var departure: String { t("Leave", "Abfahrt") }
+    var arrivalTime: String { t("Arrive", "Ankunft") }
+    var searchOptions: String { t("Time and trains", "Zeit und Züge") }
+    var withoutRegional: String { t("No regional trains", "Ohne Regionalzüge") }
     func transferFrom(_ minutes: Int) -> String { t("\(minutes)+ min to change", "Umstieg ab \(minutes) Min.") }
     var direct: String { t("direct", "direkt") }
     var keep: String { t("Save", "Merken") }

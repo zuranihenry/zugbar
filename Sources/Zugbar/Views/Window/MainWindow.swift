@@ -17,11 +17,22 @@ final class WindowState {
             case .trips: strings.trips
             }
         }
+
+        var icon: String {
+            switch self {
+            case .train: "tram.fill"
+            case .plan: "magnifyingglass"
+            case .map: "dot.radiowaves.left.and.right"
+            case .trips: "clock.arrow.circlepath"
+            }
+        }
     }
 
     enum Filter: CaseIterable { case all, late, fast }
 
     var page = Page.plan
+    /// Counts the clicks on the icon of the page that's already open.
+    var pageClicks = 0
     /// The trip looked at among those recorded.
     var trip: UUID?
     /// The train looked at on the live map, and which ones are on it.
@@ -67,6 +78,10 @@ struct MainWindow: View {
                     WindowColumn(monitor: monitor, window: window, hasMap: true)
                         .frame(minWidth: 340)
                         .toolbar(removing: .sidebarToggle)
+                        .toolbar {
+                            ToolbarItem { Spacer() }
+                            ToolbarItemGroup { pages }
+                        }
                         // With the map's 320 that's the narrowest window.
                         .navigationSplitViewColumnWidth(min: 340, ideal: 360, max: 380)
                         .background(FixedSidebar())
@@ -80,7 +95,11 @@ struct MainWindow: View {
                     // Full screen without the map, it's in the middle.
                     .frame(maxWidth: WindowShape.widestColumn)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .toolbar { toolbar(isShown: false) }
+                    .toolbar {
+                        // Over the column, which is in the middle.
+                        ToolbarItemGroup(placement: .principal) { pages }
+                        toolbar(isShown: false)
+                    }
             }
         }
         .windowTitle(window.page == .train ? monitor.status?.trainName ?? "Zugbar" : window.page.title(strings))
@@ -95,6 +114,24 @@ struct MainWindow: View {
         .onChange(of: monitor.status == nil) { _, isGone in
             // A train to show: that's what the window is for. Without one there's only finding the next.
             if isGone, window.page == .train { window.page = .plan } else if !isGone, window.page == .plan { window.page = .train }
+        }
+    }
+
+    /// Everything there is in the window, an icon each: beside the window's buttons they take no room from the page.
+    private var pages: some View {
+        ForEach(WindowState.Page.allCases.filter { $0 != .train || monitor.status != nil }, id: \.self) { page in
+            Toggle(isOn: Binding(get: { window.page == page }, set: { isOn in
+                window.page = page
+                if !isOn { window.pageClicks += 1 }
+            })) {
+                Label { Text(page.title(strings)) } icon: {
+                    // The tram is taller than the others at the same size.
+                    Image(systemName: page.icon).font(.system(size: page == .train ? 13 : 15)).frame(width: 22)
+                }
+            }
+            .help(page.title(strings))
+            // Before macOS 26 a click on the open page's button switches it off by itself: that takes new ones.
+            .id("\(page.rawValue) \(window.pageClicks)")
         }
     }
 
@@ -114,26 +151,16 @@ struct MainWindow: View {
     }
 }
 
-/// The same as in the panel, with everything else a click away.
+/// The page chosen in the title bar.
 private struct WindowColumn: View {
     let monitor: TrainMonitor
-    @Bindable var window: WindowState
+    let window: WindowState
     let hasMap: Bool
-    @Environment(\.strings) private var strings
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker(strings.menuView, selection: $window.page) {
-                ForEach(WindowState.Page.allCases.filter { $0 != .train || monitor.status != nil }, id: \.self) { Text($0.title(strings)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 14)
-            page
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
+        VStack(spacing: 0) { page }
+            .padding(.top, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder private var page: some View {

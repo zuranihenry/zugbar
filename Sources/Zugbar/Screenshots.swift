@@ -59,7 +59,7 @@ enum Screenshots {
         return monitor
     }
 
-    private static func planning(routes: Bool = false) -> TrainMonitor {
+    private static func planning(routes: Bool = false, time: Date? = nil) -> TrainMonitor {
         var history = TrainHistory()
         for day in 1...4 {
             let date = Date().addingTimeInterval(Double(-day) * 86_400)
@@ -75,6 +75,8 @@ enum Screenshots {
                               expectedDeparture: leaves.addingTimeInterval(late * 60), track: track, finalStop: to,
                               finalArrival: leaves.addingTimeInterval((minutes + late) * 60))
         }
+        // Before there's anywhere to go, else it would look for real trains.
+        monitor.planner.time = time
         monitor.picker.show(ice.stops[0].name, live: liveTrains)
         let (start, end) = (ice.stops[0], ice.stops.last!)
         let direct = Connection(tripID: "ice", name: ice.trainName!, headsign: end.name, station: start.name, scheduledDeparture: start.scheduledDeparture,
@@ -234,6 +236,12 @@ enum Screenshots {
             }
             if wants("window-small") { window(monitor(.onBoard), .train, "window-small\(suffix)", look, size: NSSize(width: 780, height: 520)) }
             if wants("window-plan") { window(planning(routes: true), .plan, "window-plan\(suffix)", look) }
+            if wants("window-options") {
+                let monitor = planning(routes: true, time: goal.scheduledArrival!.addingTimeInterval(-3 * 3600))
+                var changed = look
+                changed.defaults = settings(["regionalTrains": false, "minTransferMinutes": 10])
+                window(monitor, .plan, "window-options\(suffix)", changed)
+            }
             if wants("window-map") { window(planning(), .map, "window-map\(suffix)", look) }
             if wants("window-trips") { window(planning(), .trips, "window-trips\(suffix)", look, trips: DemoTrips.log) }
             for tab in SettingsTab.allCases where wants("settings-\(tab)") {

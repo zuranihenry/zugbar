@@ -9,9 +9,9 @@ struct PlannerView: View {
     @Environment(\.strings) private var strings
     @AppStorage("regionalTrains") private var regionalTrains = true
     @AppStorage("minTransferMinutes") private var minTransfer = 0
-    private var showsTime = State(initialValue: false)
+    private var showsOptions = State(initialValue: false)
 
-    /// Spelled out: older compilers make the memberwise one private because of `showsTime`.
+    /// Spelled out: older compilers make the memberwise one private because of `showsOptions`.
     init(monitor: TrainMonitor, isWindow: Bool = false) {
         self.monitor = monitor
         self.isWindow = isWindow
@@ -47,8 +47,7 @@ struct PlannerView: View {
         let planner = monitor.planner
         VStack(alignment: .leading, spacing: 12) {
             fields
-            chips
-            if showsTime.wrappedValue { timeRow }
+            changedOptions
             if let message = monitor.lookupMessage {
                 Text(strings.message(message)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -61,7 +60,13 @@ struct PlannerView: View {
                 ideas
             }
         }
-        .onAppear { monitor.picker.loadLiveTrains() }
+        .onAppear {
+            monitor.picker.loadLiveTrains()
+            planner.searchIfOptionsChanged()
+        }
+        // Wherever they were changed.
+        .onChange(of: minTransfer) { planner.searchIfOptionsChanged() }
+        .onChange(of: regionalTrains) { planner.searchIfOptionsChanged() }
     }
 
     // MARK: Where from, where to
@@ -70,9 +75,9 @@ struct PlannerView: View {
         @Bindable var origin = monitor.picker
         @Bindable var planner = monitor.planner
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 VStack(spacing: 0) {
-                    field("circle", strings.fromPlaceholder, text: $origin.query, isSet: monitor.picker.selectedStation != nil) {
+                    field("circle", strings.fromPlaceholder, text: $origin.query, isSet: monitor.picker.selectedStation != nil, canPaste: true) {
                         if TrainQuery.train(in: origin.query) != nil, monitor.picker.selectedStation == nil {
                             Self.action(monitor, strings).run()
                         } else if let first = monitor.picker.stations.first {
@@ -80,12 +85,17 @@ struct PlannerView: View {
                         }
                     }
                     Divider().padding(.leading, 26)
-                    field("circle.fill", strings.toPlaceholder, text: $planner.query, isSet: planner.target != nil) {
+                    field("circle.fill", strings.toPlaceholder, text: $planner.query, isSet: planner.target != nil, canPaste: !origin.query.isEmpty) {
                         if let first = planner.targets.first { planner.choose(first) }
                     }
                 }
-                ToolButton(icon: "arrow.up.arrow.down", help: strings.swapDirection) { monitor.planner.swap() }
-                    .disabled(monitor.picker.selectedStation == nil && planner.target == nil)
+                VStack(spacing: 7) {
+                    ToolButton(icon: "arrow.up.arrow.down", help: strings.swapDirection) { monitor.planner.swap() }
+                        .disabled(monitor.picker.selectedStation == nil && planner.target == nil)
+                    ToolButton(icon: "slider.horizontal.3", help: strings.searchOptions) { showsOptions.wrappedValue.toggle() }
+                        .foregroundStyle(hasChangedOptions ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
+                        .popover(isPresented: showsOptions.projectedValue, arrowEdge: .bottom) { SearchOptions(planner: planner, now: monitor.now) }
+                }
             }
             .padding(.leading, 12)
             .padding(.trailing, 6)
@@ -102,7 +112,7 @@ struct PlannerView: View {
         }
     }
 
-    private func field(_ icon: String, _ placeholder: String, text: Binding<String>, isSet: Bool, submit: @escaping () -> Void) -> some View {
+    private func field(_ icon: String, _ placeholder: String, text: Binding<String>, isSet: Bool, canPaste: Bool = false, submit: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon).font(.callout).foregroundStyle(isSet ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)).frame(width: 16)
             TextField(placeholder, text: text)
@@ -110,40 +120,8 @@ struct PlannerView: View {
                 .fontWeight(isSet ? .semibold : .regular)
                 .onSubmit(submit)
             if !text.wrappedValue.isEmpty {
-                Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.tertiary)
-                    .help(strings.clear)
-                    .accessibilityLabel(strings.clear)
-            }
-        }
-        .frame(height: 36)
-    }
-
-    private var chips: some View {
-        let planner = monitor.planner
-        return HStack(spacing: 6) {
-            Button { withAnimation(.snappy) { showsTime.wrappedValue.toggle() } } label: {
-                Text(planner.time.map { (planner.arrives ? strings.arriveBy : strings.departAt) + " " + strings.dayAndTime($0) } ?? strings.now.capitalized)
-            }
-            .buttonStyle(ChipStyle(selected: planner.time != nil))
-            .accessibilityAddTraits(planner.time != nil ? .isSelected : [])
-            Button {
-                PopUpMenu.show([0, 5, 10, 15, 20].map { minutes in
-                    .init(title: strings.minTransferChoice(minutes), isOn: minutes == minTransfer) {
-                        minTransfer = minutes
-                        planner.search()
-                    }
-                })
-            } label: { Text(minTransfer == 0 ? strings.transferTitle : strings.transferFrom(minTransfer)) }
-                .buttonStyle(ChipStyle(selected: minTransfer > 0))
-                .accessibilityAddTraits(minTransfer > 0 ? .isSelected : [])
-            Button { regionalTrains.toggle(); planner.search() } label: { Text(strings.regionalShort) }
-                .buttonStyle(ChipStyle(selected: regionalTrains))
-                .help(strings.regionalTrains)
-                .accessibilityAddTraits(regionalTrains ? .isSelected : [])
-            Spacer(minLength: 0)
-            if !monitor.demoMode {
+                ClearButton { text.wrappedValue = "" }
+            } else if canPaste, !monitor.demoMode {
                 // The system's own paste button: the clipboard is read only when it's clicked.
                 PasteButton(payloadType: String.self) { texts in
                     if let text = texts.first { monitor.pasteShared(text) }
@@ -155,30 +133,44 @@ struct PlannerView: View {
                 .accessibilityLabel(strings.pasteShared)
             }
         }
+        .frame(height: 36)
     }
 
-    private var timeRow: some View {
-        @Bindable var planner = monitor.planner
-        return HStack(spacing: 8) {
-            Picker(strings.time, selection: $planner.arrives) {
-                Text(strings.departAt).tag(false)
-                Text(strings.arriveBy).tag(true)
+    /// What's set other than usual, as it leaves trains out or shows others than the next.
+    @ViewBuilder private var changedOptions: some View {
+        let planner = monitor.planner
+        if hasChangedOptions {
+            WrappingRow {
+                if let time = planner.time {
+                    changed((planner.arrives ? strings.arriveBy : strings.departAt) + " " + strings.dayAndTime(time)) { planner.leaveNow() }
+                }
+                if minTransfer > 0 { changed(strings.transferFrom(minTransfer)) { minTransfer = 0 } }
+                if !regionalTrains { changed(strings.withoutRegional) { regionalTrains = true } }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            DatePicker(strings.time, selection: Binding(get: { planner.time ?? monitor.now }, set: { planner.time = $0 }))
-                .datePickerStyle(.field)
-                .labelsHidden()
-                .fixedSize()
-            Spacer(minLength: 0)
-            Button(strings.now.capitalized) {
-                planner.time = nil
-                planner.arrives = false
-                withAnimation(.snappy) { showsTime.wrappedValue = false }
-            }
-            .buttonStyle(ChipStyle())
         }
+    }
+
+    private var hasChangedOptions: Bool { monitor.planner.time != nil || minTransfer > 0 || !regionalTrains }
+
+    /// The words open the options, the cross takes this one back.
+    private func changed(_ title: String, reset: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button { showsOptions.wrappedValue = true } label: {
+                Text(title).padding(.leading, 10).padding(.vertical, 4).contentShape(Rectangle())
+            }
+            .help(strings.searchOptions)
+            Button(action: reset) {
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                    .padding(.leading, 6).padding(.trailing, 10).frame(maxHeight: .infinity).contentShape(Rectangle())
+            }
+            .help(strings.reset)
+            .accessibilityLabel(strings.reset + ": " + title)
+        }
+        .buttonStyle(.plain)
+        .font(.callout.weight(.medium))
+        .lineLimit(1)
+        .fixedSize()
+        .pressable()
     }
 
     // MARK: Results
@@ -206,7 +198,7 @@ struct PlannerView: View {
                     Text(strings.message(message)).foregroundStyle(.secondary)
                     if message == .regionalOff {
                         Spacer()
-                        Button(strings.enableRegional) { regionalTrains = true; planner.search() }.buttonStyle(ChipStyle())
+                        Button(strings.enableRegional) { regionalTrains = true }.buttonStyle(ChipStyle())
                     }
                 }
                 .font(.callout)
@@ -251,6 +243,55 @@ struct PlannerView: View {
             if !saved.isEmpty || !monitor.suggestions.isEmpty { Divider() }
             LiveNow(monitor: monitor)
         }
+    }
+}
+
+/// When to go, and what the search is to leave out.
+private struct SearchOptions: View {
+    @Bindable var planner: RoutePlanner
+    let now: Date
+    @Environment(\.strings) private var strings
+    @AppStorage("regionalTrains") private var regionalTrains = true
+    @AppStorage("minTransferMinutes") private var minTransfer = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Picker(strings.time, selection: $planner.arrives) {
+                Text(strings.departure).tag(false)
+                Text(strings.arrivalTime).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fillsWidth()
+            .padding(.bottom, 4)
+            OptionRow(title: strings.time) {
+                DatePicker(strings.time, selection: Binding(get: { planner.time ?? now }, set: { planner.time = $0 }))
+                    .datePickerStyle(.field)
+                    .labelsHidden()
+                    .fixedSize()
+                if planner.time != nil { ClearButton { planner.leaveNow() } }
+            }
+            TransferTimeRow(minutes: $minTransfer)
+            OptionToggle(title: strings.regionalTrains, isOn: $regionalTrains)
+        }
+        // The time shown counts from then on: there's no arriving "now".
+        .onChange(of: planner.arrives) { if planner.arrives, planner.time == nil { planner.time = now } }
+        .padding(14)
+        .frame(width: 320)
+    }
+}
+
+/// Empties what it's in.
+private struct ClearButton: View {
+    let action: () -> Void
+    @Environment(\.strings) private var strings
+
+    var body: some View {
+        Button(action: action) { Image(systemName: "xmark.circle.fill") }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tertiary)
+            .help(strings.clear)
+            .accessibilityLabel(strings.clear)
     }
 }
 

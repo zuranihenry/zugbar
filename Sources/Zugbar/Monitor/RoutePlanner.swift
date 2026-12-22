@@ -33,6 +33,8 @@ final class RoutePlanner {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var detailsTask: Task<Void, Never>?
     @ObservationIgnored private var searched: (from: String, to: String)?
+    /// What the routes listed were searched with.
+    @ObservationIgnored private var options: Options?
     private let client: TransitousClient
 
     init(client: TransitousClient, origin: StationSearch) {
@@ -81,14 +83,34 @@ final class RoutePlanner {
         query = ""
     }
 
-    func clear() {
-        clearTarget()
+    /// No time set any more, neither to leave nor to be there.
+    func leaveNow() {
         time = nil
         arrives = false
+    }
+
+    func clear() {
+        clearTarget()
+        leaveNow()
         origin.clear()
     }
 
     func search() { load(from: nil) }
+
+    /// The settings that leave trains out, which are changed in several places.
+    private struct Options: Equatable {
+        var regional: Bool
+        var minTransfer: Int
+
+        static var current: Options {
+            let defaults = UserDefaults.standard
+            return Options(regional: defaults.object(forKey: "regionalTrains") as? Bool ?? true, minTransfer: defaults.integer(forKey: "minTransferMinutes"))
+        }
+    }
+
+    func searchIfOptionsChanged() {
+        if let options, options != .current { search() }
+    }
 
     /// Leaving after the last one listed.
     func later() {
@@ -104,6 +126,7 @@ final class RoutePlanner {
             details = [:]
             selected = nil
             isSearching = false
+            options = nil
             return
         }
         // Another pair of stations: the old list has nothing to do with it.
@@ -111,21 +134,20 @@ final class RoutePlanner {
         searched = (from.id, to.id)
         message = nil
         isSearching = true
-        let defaults = UserDefaults.standard
-        let regional = defaults.object(forKey: "regionalTrains") as? Bool ?? true
-        let minTransfer = defaults.integer(forKey: "minTransferMinutes")
+        let options = Options.current
+        self.options = options
         let start = next ?? time ?? Date()
         let arriveBy = next == nil && arrives && time != nil
         task = Task {
             defer { if !Task.isCancelled { isSearching = false } }
             do {
-                let found = try await client.routes(from: from, to: to, after: start, regional: regional, minTransfer: minTransfer,
+                let found = try await client.routes(from: from, to: to, after: start, regional: options.regional, minTransfer: options.minTransfer,
                                                     arriveBy: arriveBy)
                 guard !Task.isCancelled else { return }
                 let known = Set((next == nil ? [] : routes).map(ConnectionSearch.id))
                 let new = found.filter { !known.contains(ConnectionSearch.id($0)) }
                 routes = ((next == nil ? [] : routes) + new).sorted { ($0.first?.departure ?? .distantPast) < ($1.first?.departure ?? .distantPast) }
-                message = routes.isEmpty ? (regional ? .noConnection : .regionalOff) : nil
+                message = routes.isEmpty ? (options.regional ? .noConnection : .regionalOff) : nil
                 if selectedRoute == nil { selected = routes.first.map(ConnectionSearch.id) }
             } catch {
                 guard !Task.isCancelled else { return }

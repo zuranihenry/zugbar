@@ -63,6 +63,16 @@ extension View {
         glass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: Color(nsColor: .windowBackgroundColor).opacity(0.4))
     }
 
+    /// A segmented control as wide as there's room, which it was by itself before macOS 26.
+    @ViewBuilder
+    func fillsWidth() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) { buttonSizing(.flexible) } else { self }
+        #else
+        self
+        #endif
+    }
+
     /// Something to press on a sheet: a fill, since glass doesn't go on glass.
     func pressable(selected: Bool = false) -> some View {
         background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: Capsule())
@@ -102,6 +112,33 @@ struct ChipStyle: ButtonStyle {
             .padding(.vertical, 4)
             .pressable(selected: selected)
             .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// Side by side, and on another line once there's no more room.
+struct WrappingRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let places = places(in: proposal.width ?? .infinity, subviews)
+        return CGSize(width: places.map(\.maxX).max() ?? 0, height: places.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, place) in zip(subviews, places(in: bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + place.minX, y: bounds.minY + place.minY), proposal: ProposedViewSize(place.size))
+        }
+    }
+
+    private func places(in width: CGFloat, _ subviews: Subviews) -> [CGRect] {
+        var places: [CGRect] = []
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            var origin = places.last.map { CGPoint(x: $0.maxX + spacing, y: $0.minY) } ?? .zero
+            if origin.x > 0, origin.x + size.width > width { origin = CGPoint(x: 0, y: (places.map(\.maxY).max() ?? 0) + spacing) }
+            places.append(CGRect(origin: origin, size: size))
+        }
+        return places
     }
 }
 
