@@ -25,7 +25,8 @@ public enum Situation: String, Codable, CodingKeyRepresentable, CaseIterable, Se
         guard let status else { return .planning }
         if status.waitingStop(plan?.boardingStopID, at: now) != nil { return .waiting }
         let destination = status.stops.first { $0.id == plan?.destinationStopID }
-        if let destination, let connection = plan?.connection, let due = arrival ?? destination.arrival,
+        // One the train doesn't get to is no place to change.
+        if let destination, !destination.cancelled, let connection = plan?.connection, let due = arrival ?? destination.arrival,
            due.timeIntervalSince(now) <= transferLead,
            // Long gone, e.g. missed while following the train further: not the next thing to do any more.
            (connection.departure ?? due) > now.addingTimeInterval(-10 * 60) {

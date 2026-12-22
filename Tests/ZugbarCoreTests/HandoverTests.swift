@@ -79,7 +79,7 @@ struct HandoverTests {
         // A plan from yesterday comes back when the same train number runs again.
         let tomorrow = now.addingTimeInterval(24 * 60 * 60)
         #expect(!Handover.isDue(plan: plan, status: ice(arrival: tomorrow), now: tomorrow))
-        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", now: tomorrow))
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: nil, now: tomorrow))
     }
 
     @Test func connectionStillUnderwayIsFollowedAfterAWake() {
@@ -88,7 +88,7 @@ struct HandoverTests {
         long.connection?.finalArrival = minutes(130)
         let woken = minutes(90)
         #expect(Handover.isDue(plan: long, status: ice(arrival: minutes(5)), now: woken))
-        #expect(Handover.isDueAfterTripEnded(plan: long, trainName: "ICE 1356", now: woken))
+        #expect(Handover.isDueAfterTripEnded(plan: long, trainName: "ICE 1356", last: nil, now: woken))
         // Once it got there, it's over.
         #expect(!Handover.isDue(plan: long, status: ice(arrival: minutes(5)), now: minutes(135)))
         // Without an arrival time, an hour after leaving is as long as it counts.
@@ -99,10 +99,13 @@ struct HandoverTests {
     }
 
     @Test func dueAfterTheFollowedTripEnded() {
-        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", now: now))
-        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356 → München Hbf", now: now))
-        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "RE 1", now: now))
-        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: nil, now: now))
+        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: nil, now: now))
+        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356 → München Hbf", last: nil, now: now))
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "RE 1", last: nil, now: now))
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: nil, last: nil, now: now))
+        #expect(Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: ice(arrival: now), now: now))
+        // It never got to the change.
+        #expect(!Handover.isDueAfterTripEnded(plan: plan, trainName: "ICE 1356", last: ice(arrival: now, cancelled: true), now: now))
     }
 
     @Test func followsTransitousConnectionsByTrip() {
@@ -319,6 +322,11 @@ struct HandoverTests {
         seated.updated = now
         #expect(!seated.isOver(at: hours(17)))
         #expect(seated.isOver(at: hours(19)))
+    }
+
+    @Test func aLaterTrainIsOneStillToCome() {
+        #expect(Handover.laterThan(connection, now: now) == minutes(11))
+        #expect(Handover.laterThan(connection, now: minutes(60)) == minutes(60))
     }
 
     @Test func aTrainChosenByNameIsMeantForThatDay() {

@@ -62,10 +62,11 @@ public enum Handover {
         return destination
     }
 
-    /// After the followed train's trip ended, its part of the journey is over too.
-    public static func isDueAfterTripEnded(plan: JourneyPlan?, trainName: String?, now: Date) -> Bool {
-        guard let plan, isCurrent(plan.connection, now: now), let trainName else { return false }
-        return TrainName.same(plan.trainName, trainName)
+    /// After the followed train's trip ended, its part of the journey is over too. Not when it didn't get the user to
+    /// the change, as `last` seen.
+    public static func isDueAfterTripEnded(plan: JourneyPlan?, trainName: String?, last: TrainStatus?, now: Date) -> Bool {
+        guard let plan, isCurrent(plan.connection, now: now), let trainName, TrainName.same(plan.trainName, trainName) else { return false }
+        return last?.stops.first { $0.id == plan.destinationStopID }?.cancelled != true
     }
 
     /// A plan saved on an earlier day can come back when the same train number runs again;
@@ -170,6 +171,11 @@ public enum Handover {
     /// before the followed train gets there.
     public static func needsReplacement(_ connection: Connection, arrival: Date?) -> Bool {
         connection.cancelled || isMissed(connection, arrival: arrival)
+    }
+
+    /// From when on a train later than `connection` is looked for: long after it was cancelled, one still to come.
+    public static func laterThan(_ connection: Connection, now: Date) -> Date {
+        max((connection.departure ?? now).addingTimeInterval(60), now)
     }
 
     /// The way to take instead of a missed train: of the routes leaving from `earliest` on, the one that gets

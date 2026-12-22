@@ -225,6 +225,8 @@ public enum JourneyEvent: Equatable, Sendable {
     case departingSoon(stop: String, minutes: Int, track: String?)
     /// The train no longer stops at the user's boarding stop or destination.
     case stopCancelled(stop: String)
+    /// It doesn't run at all.
+    case trainCancelled(name: String)
     case delayChanged(stop: String, from: Int, to: Int)
     case trackChanged(stop: String, from: String, to: String)
     case connectionDelayChanged(name: String, from: Int, to: Int)
@@ -242,7 +244,7 @@ extension JourneyEvent {
         case .connectionDelayChanged(let name, _, _): "connectionDelay:" + name
         case .connectionTrackChanged(let name, _, _): "connectionTrack:" + name
         case .transferChanged(let name, _): "transfer:" + name
-        case .arrivingSoon, .departingSoon, .stopCancelled: nil
+        case .arrivingSoon, .departingSoon, .stopCancelled, .trainCancelled: nil
         }
     }
 }
@@ -267,6 +269,11 @@ public enum JourneyWatcher {
         new: TrainStatus, newConnection: Connection?,
         plan: JourneyPlan, settings: NotificationSettings = NotificationSettings(), delays: inout [String: Int]
     ) -> [JourneyEvent] {
+        if new.isCancelled {
+            // Once for the train, not for each stop, and nothing about a change nobody gets to.
+            let isPlanned = new.stops.contains { !$0.passed && ($0.id == plan.boardingStopID || $0.id == plan.destinationStopID) }
+            return old.isCancelled || !isPlanned ? [] : [.trainCancelled(name: new.trainName ?? plan.trainName)]
+        }
         var events: [JourneyEvent] = []
 
         func stop(_ id: String?, in status: TrainStatus) -> Stop? {
@@ -306,7 +313,7 @@ public enum JourneyWatcher {
                 }
                 let oldSeverity = oldConnection.transfer(after: before.arrival)?.severity ?? 0
                 // Worse than before, or comfortable again, e.g. because the connection waits.
-                if let newTransfer = newConnection.transfer(after: after.arrival),
+                if let newTransfer = newConnection.transfer(after: after.cancelled ? nil : after.arrival),
                    newTransfer.severity > oldSeverity || newTransfer.severity == 0 && oldSeverity > 0 {
                     events.append(.transferChanged(name: newConnection.name, newTransfer))
                 }
@@ -454,6 +461,9 @@ extension TransitousClient {
 }
 
 extension TrainStatus {
+    /// It doesn't run at all, as opposed to leaving out some stops.
+    public var isCancelled: Bool { !stops.isEmpty && stops.allSatisfy(\.cancelled) }
+
     /// The stop the user gets on at, while waiting there for this train followed online. Until three minutes after
     /// its expected departure: the live times can lag the real train.
     public func waitingStop(_ id: String?, at now: Date) -> Stop? {

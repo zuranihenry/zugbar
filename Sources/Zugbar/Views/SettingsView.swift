@@ -359,6 +359,7 @@ struct DebugSettings: View {
             .arrivingSoon(stop: "Nürnberg Hbf", minutes: 5, track: "8"),
             .departingSoon(stop: "Halle (Saale) Hbf", minutes: 10, track: "7"),
             .stopCancelled(stop: "Nürnberg Hbf"),
+            .trainCancelled(name: "RB 17"),
             .delayChanged(stop: "Nürnberg Hbf", from: 2, to: 9),
             .trackChanged(stop: "Nürnberg Hbf", from: "8", to: "10"),
             .connectionDelayChanged(name: "RE 1", from: 0, to: 6),

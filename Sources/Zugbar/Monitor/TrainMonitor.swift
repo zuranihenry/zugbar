@@ -812,7 +812,7 @@ final class TrainMonitor {
             if fallback, let error = error as? Transitous.LookupError {
                 onBoardTrain = nil
                 lookupMessage = nil
-                if error == .tripEnded, Handover.isDueAfterTripEnded(plan: journey.plan, trainName: target.label, now: Date()) {
+                if error == .tripEnded, isConnectionDue(afterTripOf: target.label) {
                     followConnection()
                 }
                 return error
@@ -820,7 +820,7 @@ final class TrainMonitor {
             switch error as? Transitous.LookupError {
             case .notRunning: lookupMessage = .notRunning(target.label)
             case .tripEnded:
-                if Handover.isDueAfterTripEnded(plan: journey.plan, trainName: target.label, now: Date()) {
+                if isConnectionDue(afterTripOf: target.label) {
                     followConnection()
                     return error
                 }
@@ -843,7 +843,7 @@ final class TrainMonitor {
         failures += 1
         if error as? Transitous.LookupError == .tripEnded {
             onBoardTrain = nil
-            if Handover.isDueAfterTripEnded(plan: journey.plan, trainName: status?.trainName, now: Date()) { return followConnection() }
+            if isConnectionDue(afterTripOf: status?.trainName) { return followConnection() }
             lost()
             lookupMessage = .tripEnded
             // A picked trip won't run again; a train name might tomorrow.
@@ -859,6 +859,10 @@ final class TrainMonitor {
             if !isOnline, !demoMode, fallbackTrain != nil { return restart() }
             lost()
         }
+    }
+
+    private func isConnectionDue(afterTripOf train: String?) -> Bool {
+        Handover.isDueAfterTripEnded(plan: journey.plan, trainName: train, last: journey.lastSnapshot?.status, now: Date())
     }
 
     /// Train Wi-Fi often drops while pulling into a station, a little before the timetabled arrival.
@@ -939,7 +943,10 @@ final class TrainMonitor {
     func takeNextTrain() {
         guard let plan = journey.plan else { return }
         let leg: Connection
-        if let connection = plan.connection {
+        // Before getting on a train that's cancelled, that's the one to replace.
+        let isBoardingCancelled = status?.isCancelled == true && journey.boarding != nil
+        let following = plan.connection == nil || isBoardingCancelled
+        if let connection = plan.connection, !following {
             leg = connection
         } else if let status, let boarding = status.stops.first(where: { $0.id == plan.boardingStopID }),
                   let final = status.stops.first(where: { $0.id == plan.destinationStopID })?.name ?? plan.pendingDestination {
@@ -949,9 +956,8 @@ final class TrainMonitor {
         } else {
             return
         }
-        let following = plan.connection == nil
         Task {
-            let earliest = (leg.departure ?? Date()).addingTimeInterval(60)
+            let earliest = Handover.laterThan(leg, now: Date())
             guard let next = try? await client.nextRoute(for: leg, to: plan.finalStop, after: earliest, minTransfer: minTransfer) else {
                 Notifier.post(title: strings.takeNextTrain, body: strings.noNextTrain, force: true)
                 return
