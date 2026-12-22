@@ -283,10 +283,3 @@ public enum TrainName {
         return (String(category), String(digits))
     }
 }
-
-extension StationName {
-    /// Whether two feeds name the same station, e.g. "Nürnberg Hauptbahnhof" and "Nürnberg Hbf".
-    public static func same(_ a: String, _ b: String) -> Bool {
-        Transitous.normalize(tidy(a)) == Transitous.normalize(tidy(b))
-    }
-}

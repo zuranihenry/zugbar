@@ -423,7 +423,7 @@ extension TransitousClient {
                     station: index == 0 ? station : StationName.tidy(leg.from.name),
                     scheduledDeparture: leg.from.scheduledDeparture,
                     expectedDeparture: leg.from.departure,
-                    track: leg.from.track ?? leg.from.scheduledTrack,
+                    track: (leg.from.track ?? leg.from.scheduledTrack)?.number,
                     cancelled: leg.cancelled ?? false,
                     finalStop: StationName.tidy(leg.to.name),
                     finalArrival: leg.to.arrival ?? leg.to.scheduledArrival

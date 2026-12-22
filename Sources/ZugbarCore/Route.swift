@@ -192,6 +192,9 @@ public struct RouteEstimate: Sendable, Equatable {
     public let departure: Date
     public let arrival: Date
     public var kind: TrainKind = .highSpeed
+    /// Whether the line between the stops is the track. Straight from one to the other it only meets other tracks,
+    /// whose speed limits say nothing about this train.
+    public var followsTrack = true
 
     public var sectionLength: Double { endDistance - startDistance }
     public var duration: TimeInterval { arrival.timeIntervalSince(departure) }
@@ -210,6 +213,10 @@ public struct RouteEstimate: Sendable, Equatable {
 }
 
 extension TrainStatus {
+    /// Whether `route` is the track itself. Transitous sends straight lines from stop to stop for a trip it has no
+    /// shape for, at times also for one it has a shape for minutes later; a shape has dozens of points between two stops.
+    public var knowsTrack: Bool { route.map { $0.points.count >= 2 * stops.count } ?? false }
+
     /// The section the train is on, measured along `route`. `nil` before departure, at a stop or without a route.
     public func routeEstimate(at now: Date) -> RouteEstimate? {
         guard let route, route.length > 0,
@@ -223,7 +230,7 @@ extension TrainStatus {
         let alongs = stopAlongs(on: route)
         guard let start = alongs[nextIndex - 1], let end = alongs[nextIndex], end > start else { return nil }
         return RouteEstimate(previousStopID: previous.id, nextStopID: next.id, startDistance: start, endDistance: end,
-                             departure: departure, arrival: arrival, kind: TrainKind.of(trainName))
+                             departure: departure, arrival: arrival, kind: TrainKind.of(trainName), followsTrack: knowsTrack)
     }
 
     /// Meters along `route` of each stop, placed in order: a station the train comes back to after reversing, or on

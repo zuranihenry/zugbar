@@ -226,6 +226,21 @@ struct SharedJourneyTests {
         #expect(onSecond.destinationStopID == "c" && onSecond.route.map(\.name) == ["RE3 (2345)"])
     }
 
+    /// The text has DB's names, the trip online those of the open timetable data.
+    @Test func findsTheStopsUnderTheNamesOfTheTimetableData() throws {
+        let journey = try #require(parse("RE1 (4567)\nAb 10:00 Astadt-Nord, Gleis 4\nAn 11:05 Astadt Hbf, Gleis 3"))
+        let status = TrainStatus(provider: "Transitous", trainName: "RE1 (4567)", stops: [
+            Stop(id: "a", name: "S Nord (Astadt)", scheduledDeparture: local(10, 0)),
+            Stop(id: "b", name: "S+U Astadt Hbf", scheduledArrival: local(11, 5)),
+            Stop(id: "c", name: "S Ost (Astadt)", scheduledArrival: local(11, 20)),
+        ])
+        let plan = journey.plan(on: status, previous: nil, now: local(9, 0))
+        #expect(plan?.boardingStopID == "a" && plan?.destinationStopID == "b")
+        // Followed as the next train of a journey, too.
+        let next = Handover.plan(after: journey.legs[0].connection, now: local(9, 0)).resolved(in: status)
+        #expect(next.boardingStopID == "a" && next.destinationStopID == "b")
+    }
+
     @Test func startsWithTheNextTrainToArrive() throws {
         let journey = try #require(parse())
         let early = try #require(journey.start(at: local(9, 0)))

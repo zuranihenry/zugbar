@@ -54,6 +54,30 @@ struct TransitousTests {
         #expect(stops.map(\.trackChanged) == [false, true, false])
     }
 
+    /// Some timetables have "Gl. 1" where the live data says "1": the same track, with or without live data.
+    @Test func aTrackIsItsNumber() throws {
+        let trip = Data(#"""
+        {"legs":[{"mode":"LONG_DISTANCE","displayName":"IC 1",
+          "from":{"name":"Ahornstadt Hbf","track":"1","scheduledTrack":"Gl. 1"},
+          "intermediateStops":[{"name":"Buchenweiler","track":"7","scheduledTrack":"Gl. 8"},{"name":"Dornheim","scheduledTrack":"Gl.11"},
+            {"name":"Erlenau","track":"2","scheduledTrack":"Gleis 2"}],
+          "to":{"name":"Eibental","track":"Fern 5","scheduledTrack":"Gleis"}}]}
+        """#.utf8)
+        let stops = try Transitous.parse(trip: trip, now: utc("2099-01-01T00:00:00Z")).stops
+        #expect(stops.map(\.track) == ["1", "7", "11", "2", "Fern 5"])
+        #expect(stops.map(\.scheduledTrack) == ["1", "8", "11", "2", "Gleis"])
+        #expect(stops.dropLast().map(\.trackChanged) == [false, true, false, false])
+
+        // On departure boards and as the train to change to, too.
+        let board = Data(#"{"stopTimes":[{"mode":"REGIONAL_RAIL","tripId":"a","displayName":"RE 1","place":{"name":"Dornheim","scheduledTrack":"Gl. 3"}}]}"#.utf8)
+        #expect(try TransitousClient.parseDepartures(board).map(\.track) == ["3"])
+        let plan = Data(#"""
+        {"itineraries":[{"legs":[{"mode":"REGIONAL_RAIL","tripId":"a","displayName":"RE 1",
+          "from":{"name":"Dornheim","scheduledTrack":"Gleis 3"},"to":{"name":"Eibental"}}]}]}
+        """#.utf8)
+        #expect(try TransitousClient.parseRoutes(plan, station: "Dornheim").first?.map(\.track) == ["3"])
+    }
+
     @Test func parsesDepartureBoard() throws {
         let departures = try TransitousClient.parseDepartures(fixture("transitous_stoptimes"))
         #expect(!departures.isEmpty)
@@ -177,6 +201,34 @@ struct StationNameTests {
     func tidy(raw: String, expected: String) {
         #expect(StationName.tidy(raw) == expected)
     }
+
+    /// As the open timetable data spells them, and as DB does.
+    @Test(arguments: [
+        ("S+U Ahornstadt Hauptbahnhof", "Ahornstadt Hbf"),
+        ("S Eichenau Bhf (Ahornstadt)", "Ahornstadt-Eichenau"),
+        ("S+U Quellenbrunn (Ahornstadt)", "Ahornstadt Quellenbrunn"),
+        ("S Buchenweiler Hauptbahnhof", "Buchenweiler Hbf"),
+        ("Dornheim Bahnhof Schlosshöhe", "Dornheim-Schlosshöhe"),
+        ("Oberwald (Main) Flughafen Fernbahnhof", "Oberwald(M) Flughafen Fernbf"),
+        ("Oberwald (Main) Hauptbahnhof", "Oberwald(Main)Hbf"),
+    ])
+    func sameStation(a: String, b: String) {
+        #expect(StationName.same(a, b) && StationName.same(b, a))
+    }
+
+    @Test(arguments: [
+        ("S+U Ahornstadt Hauptbahnhof", "S Ostbahnhof (Ahornstadt)"),
+        ("S Eichenau Bhf (Ahornstadt)", "Eichenau"),
+        ("Oberwald (Main) Hbf", "Oberwald (Oder)"),
+        ("Oberwald (Main) Flughafen Fernbahnhof", "Oberwald (Main) Flughafen Regionalbahnhof"),
+        ("Oberwald (Main) Flughafen Fernbahnhof", "Oberwald(M) Flughafen Regionalbf"),
+        // Names that only start with those letters.
+        ("Sandheim Hbf", "andheim Hbf"),
+        ("Ulmenau", "lmenau"),
+    ])
+    func otherStation(a: String, b: String) {
+        #expect(!StationName.same(a, b))
+    }
 }
 
 struct LinkTests {
@@ -222,7 +274,7 @@ struct CityNameTests {
     /// The shape is nearly all of a trip's data: fetched once, then left out of each update.
     @Test func fetchesTheShapeOnce() async throws {
         let stops = #""from":{"name":"Aheim","lat":50.0,"lon":9.0,"departure":"2099-10-06T10:00:00Z"},"to":{"name":"Beheim","lat":50.1,"lon":9.1,"arrival":"2099-10-06T11:00:00Z"}"#
-        let full = Data(#"{"legs":[{"mode":"HIGHSPEED_RAIL","displayName":"ICE 9",\#(stops),"legGeometry":{"points":"_ibE_mjB_ibE_mjB","precision":5}}]}"#.utf8)
+        let full = Self.trip(points: 5)
         let light = Data(#"{"legs":[{"mode":"HIGHSPEED_RAIL","displayName":"ICE 9",\#(stops),"legGeometry":{"points":"","precision":6}}]}"#.utf8)
         let asked = Asked()
         let loader: DataLoader = { url in
@@ -241,6 +293,41 @@ struct CityNameTests {
         #expect(third.route == first.route)
     }
 
+    /// At times Transitous has no shape for a trip and sends a line from stop to stop; minutes later it has one.
+    @Test func asksForTheShapeUntilThereIsOne() async throws {
+        let asked = Asked()
+        let provider = Transitous(tripID: "shape-later", label: "ICE 9") { url in
+            await asked.append(url.query?.contains("detailedLegs=false") != true)
+            return Self.trip(points: await asked.points)
+        }
+        for _ in 0..<2 { #expect(try await provider.fetch().route?.points.count == 2) }
+        await asked.set(points: 21)
+        for _ in 0..<2 { #expect(try await provider.fetch().route?.points.count == 21) }
+        #expect(await asked.shapes == [true, true, true, false])
+    }
+
+    /// The line for a train read from its portal is looked up once, so it has to be the real one.
+    @Test func aStraightLineIsNotATrack() async throws {
+        let straight = Transitous(tripID: "track-straight", label: "ICE 9") { _ in Self.trip(points: 2) }
+        #expect(try await straight.track() == nil)
+        let shaped = Transitous(tripID: "track-shaped", label: "ICE 9") { _ in Self.trip(points: 21) }
+        #expect(try await shaped.track()?.points.count == 21)
+    }
+
+    /// A trip between two stops, its line with this many points; 2 is straight from stop to stop.
+    static func trip(points: Int) -> Data {
+        let line = Route.encode((0..<points).map { index in
+            let part = Double(index) / Double(points - 1) / 10
+            return Coordinate(latitude: 50 + part, longitude: 9 + part)
+        }).replacingOccurrences(of: #"\"#, with: #"\\"#)
+        return Data(#"""
+        {"legs":[{"mode":"HIGHSPEED_RAIL","displayName":"ICE 9",
+          "from":{"name":"Aheim","lat":50.0,"lon":9.0,"departure":"2099-10-06T10:00:00Z"},
+          "to":{"name":"Beheim","lat":50.1,"lon":9.1,"arrival":"2099-10-06T11:00:00Z"},
+          "legGeometry":{"points":"\#(line)","precision":5}}]}
+        """#.utf8)
+    }
+
     @Test func connectionsRefreshWithoutTheShape() {
         #expect(Transitous.tripURL("t", shape: false).query?.contains("detailedLegs=false") == true)
         #expect(Transitous.tripURL("t", shape: true).query?.contains("detailedLegs") == false)
@@ -249,5 +336,8 @@ struct CityNameTests {
 
 private actor Asked {
     var shapes: [Bool] = []
+    /// How many points the line has in the answers.
+    var points = 2
     func append(_ shape: Bool) { shapes.append(shape) }
+    func set(points: Int) { self.points = points }
 }

@@ -89,7 +89,7 @@ struct TrainMap: View {
                 Divider().frame(width: 18)
                 MapControl(icon: showsTrackSpeeds ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent",
                            help: strings.trackSpeeds(shown: showsTrackSpeeds)) { showsTrackSpeeds.toggle() }
-                    .disabled(status.route == nil)
+                    .disabled(!status.knowsTrack)
                 Divider().frame(width: 18)
                 MapControl(icon: "plus", help: strings.zoomIn) { zoom(by: 0.5, train: monitor.trainPosition) }
                 MapControl(icon: "minus", help: strings.zoomOut) { zoom(by: 2, train: monitor.trainPosition) }
@@ -105,7 +105,7 @@ struct TrainMap: View {
         }
         // Keyed by the route's size, not its points: cheap to compare.
         .task(id: showsTrackSpeeds ? status.route.map { "\($0.points.count)|\($0.length)" } : nil) {
-            guard showsTrackSpeeds, let points = status.route.map({ Self.thinned($0.points) }) else {
+            guard showsTrackSpeeds, status.knowsTrack, let points = status.route.map({ Self.thinned($0.points) }) else {
                 monitor.map.trackStretches = []
                 return
             }
