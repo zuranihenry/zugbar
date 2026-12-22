@@ -115,10 +115,11 @@ public struct RouterRide: Sendable {
 
     /// Joining a network may mean another train: start over, but keep following the pick until it's shown wrong.
     public mutating func joinedNetwork() {
-        let (pick, pickUntil) = (self.pick, self.pickUntil)
+        let (pick, pickUntil, followDeadline) = (self.pick, self.pickUntil, self.followDeadline)
         self = RouterRide()
         self.pick = pick
         self.pickUntil = pickUntil
+        self.followDeadline = followDeadline
     }
 
     /// Whether to look for the train now: moving with a fresh fix, nothing picked, and not too soon after a miss.
