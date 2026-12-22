@@ -54,6 +54,20 @@ public enum Handover {
         return arrival.addingTimeInterval(grace) <= now
     }
 
+    /// How long after the destination the train the user rides is still followed online. One they chose themselves may
+    /// be known by the timetable alone, and well late.
+    public static func arrivalGrace(for status: TrainStatus, isChosen: Bool) -> TimeInterval {
+        isChosen && status.hasLiveData == false ? 60 * 60 : 15 * 60
+    }
+
+    /// Whether the train was only `chosen` once it had been at the plan's destination: to see how it goes on from there.
+    public static func isChosenAfterArrival(_ chosen: Date?, plan: JourneyPlan?, status: TrainStatus) -> Bool {
+        guard let chosen, let plan, let destination = destination(of: plan, in: status),
+              let arrival = destination.arrival ?? destination.departure
+        else { return false }
+        return chosen > arrival
+    }
+
     /// The plan's destination among the stops of `status`, when it's the planned train and stops there.
     private static func destination(of plan: JourneyPlan, in status: TrainStatus) -> Stop? {
         guard let name = status.trainName, TrainName.same(plan.trainName, name),

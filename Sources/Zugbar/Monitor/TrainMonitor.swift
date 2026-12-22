@@ -917,7 +917,9 @@ final class TrainMonitor {
                 case .noNextTrain:
                     Notifier.post(title: title, body: strings.noNextTrain)
                     // Nothing to change to: the train is then followed only to the destination, as without a connection.
+                    // The connection may have been all that told the user rides it.
                     journey.plan?.connection = nil
+                    journey.plan?.noteOnBoard(at: Date())
                 case .catchable, .noNetwork: break
                 }
             }
@@ -1161,12 +1163,20 @@ final class TrainMonitor {
         if Handover.isDue(plan: journey.plan, status: newStatus, now: Date()), !stillAboard(newStatus) {
             followConnection()
         } else if newStatus.isOnline, isRidden(newStatus),
-                  Handover.hasReached(plan: journey.plan, status: newStatus, now: Date(), grace: 15 * 60), !stillAboard(newStatus) {
+                  Handover.hasReached(plan: journey.plan, status: newStatus, now: Date(),
+                                      grace: Handover.arrivalGrace(for: newStatus, isChosen: manualTarget != nil)),
+                  !stillAboard(newStatus) {
             // It got the user to their destination; it isn't followed on to its last stop.
+            let wasChosen = manualTarget != nil
             quietlySetTarget(nil)
             onBoardTrain = nil
             ride.superseded()
             lost()
+            // The plan is done with too: chosen again, e.g. for the way back on the same line, the train would end by it.
+            if wasChosen {
+                journey.clear()
+                journey.lastSnapshot = nil
+            }
         }
     }
 
@@ -1174,7 +1184,10 @@ final class TrainMonitor {
     /// router's GPS only counts once its router is gone: while it answers, the user is still on it, even in a tunnel
     /// without a fix.
     private func isRidden(_ status: TrainStatus) -> Bool {
-        guard manualTarget == nil else { return journey.plan?.isRidden(at: Date(), chosen: chosenSituation) == true }
+        guard manualTarget == nil else {
+            return journey.plan?.isRidden(at: Date(), chosen: chosenSituation) == true
+                && !Handover.isChosenAfterArrival(targetChosen, plan: journey.plan, status: status)
+        }
         let train = onBoardTrain?.name ?? (followsPick && ride.isGone ? ride.pick?.label : nil)
         return train.map { TrainName.same($0, status.trainName ?? "") } == true
     }

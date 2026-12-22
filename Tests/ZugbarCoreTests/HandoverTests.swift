@@ -242,6 +242,32 @@ struct HandoverTests {
         #expect(!Handover.hasReached(plan: nil, status: run(arrivingAtB: minutes(-20)), now: now, grace: 15 * 60))
     }
 
+    /// Known by the timetable alone, a train can be well late: one the user chose isn't given up after a quarter of an hour.
+    @Test func aChosenTrainWithoutLiveDataGetsLonger() {
+        let toB = JourneyPlan(trainName: "ICE 901", boardingStopID: "a", destinationStopID: "b")
+        func isOver(arrived: Double, live: Bool?, chosen: Bool) -> Bool {
+            var status = run(arrivingAtB: minutes(-arrived))
+            status.hasLiveData = live
+            return Handover.hasReached(plan: toB, status: status, now: now, grace: Handover.arrivalGrace(for: status, isChosen: chosen))
+        }
+        #expect(isOver(arrived: 16, live: true, chosen: true))
+        #expect(isOver(arrived: 16, live: nil, chosen: true))
+        #expect(!isOver(arrived: 40, live: false, chosen: true))
+        #expect(isOver(arrived: 61, live: false, chosen: true))
+        #expect(isOver(arrived: 16, live: false, chosen: false))
+    }
+
+    /// Chosen again past the destination, it's not to get there.
+    @Test func chosenOnlyAfterItArrived() {
+        let toB = JourneyPlan(trainName: "ICE 901", boardingStopID: "a", destinationStopID: "b")
+        let status = run(arrivingAtB: minutes(-20))
+        #expect(Handover.isChosenAfterArrival(minutes(-5), plan: toB, status: status))
+        #expect(!Handover.isChosenAfterArrival(minutes(-60), plan: toB, status: status))
+        #expect(!Handover.isChosenAfterArrival(nil, plan: toB, status: status))
+        #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: nil, status: status))
+        #expect(!Handover.isChosenAfterArrival(minutes(-5), plan: JourneyPlan(trainName: "ICE 901", boardingStopID: "a"), status: status))
+    }
+
     /// What was known of the connection is minutes old when the train gets in: it's asked about once more.
     @Test func aConnectionIsAskedAboutBeforeItsCalledMissed() async throws {
         let start = now
